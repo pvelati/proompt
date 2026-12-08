@@ -1258,6 +1258,92 @@ fn batch_runs_items_and_reports_each_result() {
 }
 
 #[test]
+fn batch_refuses_nesting_and_forwards_global_flags() {
+    let h = home();
+    // A leading global flag must not hide the batch subcommand.
+    let o = run(h.path(), &["batch"], &[], Some("{\"id\":\"n\",\"args\":[\"-q\",\"batch\"]}\n"));
+    assert_eq!(o.status.code(), Some(4));
+    assert!(stdout(&o).contains("cannot run batch"), "{}", stdout(&o));
+    // Children carry a marker, so batch refuses to run inside a batch item.
+    let o = run(h.path(), &["batch"], &[("PROOMPT_IN_BATCH", "1")], Some("{\"id\":\"m\",\"args\":[\"models\"]}\n"));
+    assert_eq!(o.status.code(), Some(4));
+    assert!(stderr(&o).contains("inside a batch item"), "{}", stderr(&o));
+
+    // --model is forwarded unless the item sets its own.
+    let server = MockServer::start(vec![ok_candidate("Parse the rows."), ok_candidate("Parse the rows.")]);
+    let env = [("PROOMPT_BASE_URL", server.base_url.as_str())];
+    let items = "{\"id\":\"a\",\"args\":[\"generate\",\"--input\",\"parse rows\"]}\n\
+        {\"id\":\"b\",\"args\":[\"--model\",\"own-gen\",\"-v\",\"generate\",\"--input\",\"parse rows\"]}\n";
+    let o = run(h.path(), &["--model", "parent-gen", "-q", "batch"], &env, Some(items));
+    assert_eq!(o.status.code(), Some(0), "{}", stdout(&o));
+    let models: Vec<_> = server.requests().iter().map(|r| r.json()["model"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(models, ["parent-gen", "own-gen"]);
+}
+
+#[test]
+fn cache_never_stores_unparseable_responses() {
+    let h = home();
+    let cache = h.path().join("cache");
+    let server = MockServer::start(vec![MockResponse::ok("garbage"), ok_candidate("Parse the rows.")]);
+    let env = [("PROOMPT_BASE_URL", server.base_url.as_str())];
+    let args = ["generate", "--input", "parse rows", "--max-iterations", "1", "--cache", cache.to_str().unwrap()];
+    assert_eq!(run(h.path(), &args, &env, None).status.code(), Some(5));
+    assert!(!cache.exists() || std::fs::read_dir(&cache).unwrap().count() == 0, "a malformed reply is not cached");
+    for _ in 0..2 {
+        assert_eq!(run(h.path(), &args, &env, None).status.code(), Some(0));
+    }
+    assert_eq!(server.requests().len(), 2, "the good reply is cached and replayed");
+}
+
+#[test]
+fn bench_repeats_are_sampled_separately_under_the_cache() {
+    let h = home();
+    let suite = h.path().join("suite.jsonl");
+    std::fs::write(&suite, BENCH_SUITE.lines().nth(2).unwrap()).unwrap();
+    let cache = h.path().join("cache");
+    let server = MockServer::start(vec![ok_candidate("Summarize in bullet points."), ok_candidate("Summarize.")]);
+    let env = [("PROOMPT_BASE_URL", server.base_url.as_str())];
+    let args = ["bench", "--suite", suite.to_str().unwrap(), "--repeats", "2", "--cache", cache.to_str().unwrap()];
+    for _ in 0..2 {
+        let o = run(h.path(), &[&args[..], &["--format", "json"]].concat(), &env, None);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        let v = json(&o);
+        assert_eq!((v["runs"][0]["passed"].as_bool(), v["runs"][1]["passed"].as_bool()), (Some(true), Some(false)));
+    }
+    assert_eq!(server.requests().len(), 2, "one request per repeat, then both replayed from the cache");
+}
+
+#[test]
+fn bench_gates_fail_on_judge_outage_and_partial_runs() {
+    let h = home();
+    let suite = h.path().join("suite.jsonl");
+    std::fs::write(&suite, BENCH_SUITE).unwrap();
+    let s = suite.to_str().unwrap();
+
+    // The judge is enabled but down: the quality floor fails instead of being skipped.
+    let gen = MockServer::start(vec![ok_candidate("/goal Migrate the config to TOML.")]);
+    let judge = MockServer::start(vec![]);
+    let env = [("PROOMPT_BASE_URL", gen.base_url.as_str()), ("PROOMPT_JUDGE_BASE_URL", judge.base_url.as_str())];
+    let o = run(h.path(), &["bench", "--suite", s, "--judge", "--max-cases", "1", "--format", "json"], &env, None);
+    let v = json(&o);
+    assert_eq!(v["runs"][0]["assertions"][1]["status"], "failed", "{v}");
+    assert_eq!(v["runs"][0]["assertions"][1]["detail"], "the judge returned no score");
+    assert_eq!(v["runs"][0]["passed"], false);
+
+    // --max-cases changes the suite hash, and a budget stop fails any gate.
+    let full = json(&run(h.path(), &["bench", "--suite", s, "--dry-run", "--format", "json"], &[], None));
+    assert_ne!(full["suite"]["hash"], v["suite"]["hash"]);
+    let gen = MockServer::start(vec![ok_candidate("/goal Migrate the config to TOML.")]);
+    let env = [("PROOMPT_BASE_URL", gen.base_url.as_str())];
+    let args = ["bench", "--suite", s, "--max-total-tokens", "1", "--fail-under", "0", "--format", "json"];
+    let o = run(h.path(), &args, &env, None);
+    assert_eq!(o.status.code(), Some(6), "{}", stderr(&o));
+    let v = json(&o);
+    assert_eq!((v["incomplete"].as_bool(), v["status"].as_str()), (Some(true), Some("failed")));
+    assert!(v["gate_failures"][0].as_str().unwrap().contains("stopped early"));
+}
+
+#[test]
 fn search_stops_on_budget_failures_and_missing_judgements() {
     let h = home();
     let big = || MockResponse::ok(chat_body(&candidate("Do the task."), Some((4900, 90, 4990))));

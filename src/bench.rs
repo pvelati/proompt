@@ -16,7 +16,7 @@ use crate::judge::Judge;
 use crate::optimizer::{self, ArtifactRole, Estimate, OptimizeRequest, Outcome};
 use crate::provider::HttpProvider;
 use crate::search::{self, SearchOptions};
-use crate::suite::{AssertionResult, Case, CaseMode, Status, Suite};
+use crate::suite::{AssertionResult, Case, CaseMode, JudgeScore, Status, Suite};
 use crate::validation::{char_count, InstructionType};
 
 #[derive(Debug, Clone, Copy)]
@@ -72,9 +72,13 @@ pub struct Summary {
 /// Difference between this report and a baseline report.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Comparison {
+    /// Cases present in both runs; the rates and deltas below cover only these.
+    pub compared_cases: usize,
     pub baseline_pass_rate: f64,
     pub pass_rate_delta: f64,
     pub quality_delta: Option<f64>,
+    /// Baseline cases that did not run this time (budget stop, `--max-cases`, or a changed suite).
+    pub missing_cases: Vec<String>,
     /// Cases whose pass rate fell compared with the baseline.
     pub regressed_cases: Vec<String>,
     /// Cases whose pass rate rose.
@@ -111,6 +115,8 @@ pub struct BenchReport {
     pub baseline: Option<Comparison>,
     /// Quality gates that failed.
     pub gate_failures: Vec<String>,
+    /// True when `--max-total-tokens` stopped the benchmark before every run was made.
+    pub incomplete: bool,
     pub estimate: Option<Estimate>,
     pub warnings: Vec<String>,
 }
@@ -122,7 +128,6 @@ pub struct Baseline {
     pub generator_model: String,
     #[serde(default)]
     pub reported_models: Vec<String>,
-    pub summary: Summary,
     pub runs: Vec<CaseRun>,
 }
 
@@ -136,11 +141,15 @@ fn request_for(case: &Case) -> OptimizeRequest {
     OptimizeRequest::new(case.mode.into(), case.kind, case.input.clone(), case.context.clone())
 }
 
-fn record(case: &Case, repeat: u32, outcome: &Outcome, quality: Option<f64>) -> CaseRun {
+fn record(case: &Case, repeat: u32, outcome: &Outcome, judge: JudgeScore) -> CaseRun {
+    let quality = match judge {
+        JudgeScore::Quality(q) => Some(q),
+        _ => None,
+    };
     let prompt = outcome.artifacts.iter().find(|a| a.role == ArtifactRole::Primary).map(|a| a.content.as_str());
     let valid = outcome.error.is_none() && prompt.is_some();
     let assertions: Vec<AssertionResult> = match prompt.filter(|_| valid) {
-        Some(p) => case.assertions.iter().map(|a| a.check(p, quality)).collect(),
+        Some(p) => case.assertions.iter().map(|a| a.check(p, judge)).collect(),
         None => Vec::new(),
     };
     let mut reported_models: Vec<String> = Vec::new();
@@ -167,7 +176,19 @@ fn record(case: &Case, repeat: u32, outcome: &Outcome, quality: Option<f64>) -> 
     }
 }
 
+/// The runs of a benchmark and whether it covered the whole suite.
+#[derive(Debug, Clone, Default)]
+pub struct Execution {
+    pub runs: Vec<CaseRun>,
+    pub warnings: Vec<String>,
+    /// True when `--max-total-tokens` stopped the benchmark before every run was made.
+    pub incomplete: bool,
+}
+
 /// Run every case `repeats` times. `progress` sees each run as it finishes.
+///
+/// Repeats after the first use their own cache scope, so a response cache cannot turn N repeats
+/// into one replayed sample.
 pub fn run(
     provider: &HttpProvider,
     cfg: &Config,
@@ -175,37 +196,45 @@ pub fn run(
     suite: &Suite,
     opts: BenchOptions,
     mut progress: impl FnMut(&CaseRun),
-) -> (Vec<CaseRun>, Vec<String>) {
-    let mut runs = Vec::new();
-    let mut warnings = Vec::new();
+) -> Execution {
+    let mut exec = Execution::default();
     let mut used: u64 = 0;
+    let scoped: Vec<(HttpProvider, Option<Judge>)> = (1..=opts.repeats)
+        .map(|r| {
+            let scope = if r == 1 { String::new() } else { format!("bench-repeat-{r}") };
+            (provider.clone().with_cache_scope(scope.clone()), judge.map(|j| j.clone().with_cache_scope(scope)))
+        })
+        .collect();
     'outer: for case in &suite.cases {
         let req = request_for(case);
-        for repeat in 1..=opts.repeats {
+        for (repeat, (provider, judge)) in (1..).zip(&scoped) {
             if let Some(max) = opts.max_total_tokens.filter(|m| used >= *m) {
-                warnings.push(format!("stopped after {} run(s): --max-total-tokens {max} reached", runs.len()));
+                exec.warnings
+                    .push(format!("stopped after {} run(s): --max-total-tokens {max} reached", exec.runs.len()));
+                exec.incomplete = true;
                 break 'outer;
             }
-            let (outcome, quality) = match judge {
+            let (outcome, score) = match judge {
                 Some(j) => {
                     let r = search::run(provider, cfg, &req, j, opts.search);
-                    (r.outcome, r.judgement.map(|j| j.quality))
+                    let score = r.judgement.map_or(JudgeScore::Unavailable, |j| JudgeScore::Quality(j.quality));
+                    (r.outcome, score)
                 }
-                None => (optimizer::run(provider, cfg, &req), None),
+                None => (optimizer::run(provider, cfg, &req), JudgeScore::Disabled),
             };
             for w in &outcome.warnings {
                 let w = format!("{}: {w}", case.id);
-                if !warnings.contains(&w) {
-                    warnings.push(w);
+                if !exec.warnings.contains(&w) {
+                    exec.warnings.push(w);
                 }
             }
-            let run = record(case, repeat, &outcome, quality);
+            let run = record(case, repeat, &outcome, score);
             used = used.saturating_add(run.budget_used);
             progress(&run);
-            runs.push(run);
+            exec.runs.push(run);
         }
     }
-    (runs, warnings)
+    exec
 }
 
 /// Worst-case cost of running the suite, without sending anything.
@@ -320,13 +349,19 @@ pub fn compare(report: &BenchReport, base: &Baseline) -> Comparison {
     {
         drift.push(format!("reported models {:?} -> {:?}", base.reported_models, report.reported_models));
     }
+    let shared = |runs: &[CaseRun], other: &BTreeMap<&str, f64>| {
+        summarize(&runs.iter().filter(|r| other.contains_key(r.case.as_str())).cloned().collect::<Vec<_>>())
+    };
+    let (now_shared, base_shared) = (shared(&report.runs, &before), shared(&base.runs, &now));
     Comparison {
-        baseline_pass_rate: base.summary.pass_rate,
-        pass_rate_delta: report.summary.pass_rate - base.summary.pass_rate,
-        quality_delta: match (report.summary.mean_quality, base.summary.mean_quality) {
+        compared_cases: now_shared.cases,
+        baseline_pass_rate: base_shared.pass_rate,
+        pass_rate_delta: now_shared.pass_rate - base_shared.pass_rate,
+        quality_delta: match (now_shared.mean_quality, base_shared.mean_quality) {
             (Some(a), Some(b)) => Some(a - b),
             _ => None,
         },
+        missing_cases: before.keys().filter(|c| !now.contains_key(*c)).map(|c| (*c).to_string()).collect(),
         regressed_cases: regressed,
         improved_cases: improved,
         suite_changed: report.suite.hash != base.suite.hash,
@@ -345,9 +380,22 @@ pub struct Gates {
 
 pub fn check_gates(report: &BenchReport, gates: Gates) -> Vec<String> {
     let mut failures = Vec::new();
+    if report.incomplete && (gates.fail_under.is_some() || gates.max_drop.is_some()) {
+        failures.push("the benchmark stopped early (--max-total-tokens); gates need a complete run".into());
+    }
     if let Some(min) = gates.fail_under {
         if report.summary.pass_rate < min {
             failures.push(format!("pass rate {:.3} is below --fail-under {min:.3}", report.summary.pass_rate));
+        }
+    }
+    if let (Some(_), Some(c)) = (gates.max_drop, &report.baseline) {
+        if c.compared_cases == 0 {
+            failures.push("--max-drop: no case in common with the baseline; refresh the baseline".into());
+        } else if !c.missing_cases.is_empty() {
+            failures.push(format!(
+                "--max-drop: {} baseline case(s) did not run; refresh the baseline or run the full suite",
+                c.missing_cases.len()
+            ));
         }
     }
     if let (Some(max), Some(c)) = (gates.max_drop, &report.baseline) {
@@ -360,6 +408,57 @@ pub fn check_gates(report: &BenchReport, gates: Gates) -> Vec<String> {
         }
     }
     failures
+}
+
+impl BenchReport {
+    /// A report for an executed benchmark (`estimate` is `None`) or a dry run (`estimate` is set).
+    /// Call [`finalize`] afterwards to compare and gate it.
+    pub fn new(cfg: &Config, suite: &Suite, judge: bool, exec: Execution, estimate: Option<Estimate>) -> Self {
+        Self {
+            schema_version: crate::JSON_SCHEMA_VERSION,
+            proompt_version: crate::VERSION,
+            command: "bench",
+            status: if estimate.is_some() { BenchStatus::DryRun } else { BenchStatus::Passed },
+            suite: SuiteInfo { name: suite.name.clone(), hash: suite.hash.clone(), cases: suite.cases.len() },
+            generator_model: cfg.provider.generator_model.clone(),
+            target_model: cfg.target.id.clone(),
+            reported_models: reported_models(&exec.runs),
+            controls: cfg.controls,
+            judge,
+            summary: summarize(&exec.runs),
+            runs: exec.runs,
+            baseline: None,
+            gate_failures: Vec::new(),
+            incomplete: exec.incomplete,
+            estimate,
+            warnings: exec.warnings,
+        }
+    }
+}
+
+/// Compare with the baseline, add its warnings, and apply the gates. A dry run is left untouched.
+pub fn finalize(report: &mut BenchReport, baseline: Option<&Baseline>, gates: Gates) {
+    if report.status == BenchStatus::DryRun {
+        return;
+    }
+    report.baseline = baseline.map(|b| compare(report, b));
+    if let Some(c) = &report.baseline {
+        if let Some(d) = &c.model_drift {
+            report.warnings.push(format!("model drift since the baseline: {d}"));
+        }
+        if c.suite_changed {
+            report.warnings.push("the suite changed since the baseline; results may not be comparable".into());
+        }
+        if !c.missing_cases.is_empty() {
+            report.warnings.push(format!(
+                "{} baseline case(s) did not run and are excluded from the comparison: {}",
+                c.missing_cases.len(),
+                c.missing_cases.join(", ")
+            ));
+        }
+    }
+    report.gate_failures = check_gates(report, gates);
+    report.status = if report.gate_failures.is_empty() { BenchStatus::Passed } else { BenchStatus::Failed };
 }
 
 /// Why a run failed, in one line.
@@ -466,12 +565,18 @@ fn summary_lines(r: &BenchReport) -> Vec<String> {
         if !c.improved_cases.is_empty() {
             lines.push(format!("improved: {}", c.improved_cases.join(", ")));
         }
+        if !c.missing_cases.is_empty() {
+            lines.push(format!("not run (excluded from the comparison): {}", c.missing_cases.join(", ")));
+        }
         if c.suite_changed {
             lines.push("note: the suite changed since the baseline".into());
         }
         if let Some(d) = &c.model_drift {
             lines.push(format!("model drift: {d}"));
         }
+    }
+    if r.incomplete {
+        lines.push("note: stopped early; not every run was made".into());
     }
     for g in &r.gate_failures {
         lines.push(format!("gate failed: {g}"));
@@ -570,7 +675,7 @@ mod tests {
             assertions: if passed {
                 Vec::new()
             } else {
-                vec![Assertion::Contains { value: "TOML".into() }.check("x", None)]
+                vec![Assertion::Contains { value: "TOML".into() }.check("x", JudgeScore::Disabled)]
             },
             error: None,
             reported_models: vec!["m1".into()],
@@ -593,6 +698,7 @@ mod tests {
             runs,
             baseline: None,
             gate_failures: Vec::new(),
+            incomplete: false,
             estimate: None,
             warnings: vec!["w".into()],
         }
@@ -626,21 +732,57 @@ mod tests {
         base.generator_model = "old".into();
         base.reported_models = vec!["m0".into()];
         base.suite.hash = "h0".into();
-        base.summary.mean_quality = None;
+        base.runs.iter_mut().for_each(|r| r.quality = None);
         let c = compare(&now, &base);
         assert!(c.suite_changed && c.quality_delta.is_none());
         let drift = c.model_drift.unwrap();
         assert!(drift.contains("\"old\" -> \"gen\"") && drift.contains("reported models"), "{drift}");
 
-        base.summary.pass_rate = 1.0;
+        base.runs.iter_mut().for_each(|r| r.passed = true);
         now.baseline = Some(compare(&now, &base));
         let gates = Gates { fail_under: Some(0.9), max_drop: Some(0.1) };
         let f = check_gates(&now, gates);
         assert_eq!(f.len(), 2, "{f:?}");
-        base.summary.pass_rate = 0.6;
+        base.runs[1].passed = false;
         now.baseline = Some(compare(&now, &base));
         assert!(check_gates(&now, Gates { fail_under: Some(0.5), max_drop: Some(0.1) }).is_empty());
         assert!(Baseline::parse("{}").unwrap_err().to_string().contains("baseline"));
+    }
+
+    #[test]
+    fn comparison_covers_only_shared_cases_and_lists_missing_ones() {
+        let base =
+            report(vec![run_of("a", 1, true, Some(0.9)), run_of("b", 1, false, None), run_of("c", 1, false, None)]);
+        let base = Baseline::parse(&serde_json::to_string(&base).unwrap()).unwrap();
+        let now = report(vec![run_of("a", 1, true, Some(0.7))]);
+        let c = compare(&now, &base);
+        assert_eq!((c.compared_cases, c.baseline_pass_rate, c.pass_rate_delta), (1, 1.0, 0.0));
+        assert_eq!(c.missing_cases, ["b", "c"]);
+        assert!((c.quality_delta.unwrap() + 0.2).abs() < 1e-9);
+
+        let mut r = now.clone();
+        finalize(&mut r, Some(&base), Gates::default());
+        assert_eq!(r.status, BenchStatus::Passed);
+        assert!(r.warnings.iter().any(|w| w.contains("2 baseline case(s) did not run") && w.contains("b, c")));
+        finalize(&mut r, Some(&base), Gates { fail_under: None, max_drop: Some(0.1) });
+        assert_eq!(r.status, BenchStatus::Failed, "a partial comparison cannot prove --max-drop");
+        assert!(r.gate_failures[0].contains("2 baseline case(s) did not run"), "{:?}", r.gate_failures);
+        let mut disjoint = report(vec![run_of("x", 1, true, None)]);
+        finalize(&mut disjoint, Some(&base), Gates { fail_under: None, max_drop: Some(0.1) });
+        assert!(disjoint.gate_failures[0].contains("no case in common"), "{:?}", disjoint.gate_failures);
+
+        let mut r = now.clone();
+        r.incomplete = true;
+        finalize(&mut r, None, Gates::default());
+        assert_eq!(r.status, BenchStatus::Passed, "no gates, nothing to fail");
+        finalize(&mut r, None, Gates { fail_under: Some(0.0), max_drop: None });
+        assert_eq!(r.status, BenchStatus::Failed);
+        assert!(r.gate_failures[0].contains("stopped early"), "{:?}", r.gate_failures);
+
+        let mut dry = now;
+        dry.status = BenchStatus::DryRun;
+        finalize(&mut dry, Some(&base), Gates { fail_under: Some(1.0), max_drop: None });
+        assert!(dry.baseline.is_none() && dry.gate_failures.is_empty() && dry.status == BenchStatus::DryRun);
     }
 
     #[test]
@@ -660,6 +802,8 @@ mod tests {
         assert_eq!(xml_escape("a'\u{1}b\n"), "a&apos;b\n");
 
         r.baseline = Some(Comparison {
+            compared_cases: 2,
+            missing_cases: vec!["z".into()],
             baseline_pass_rate: 0.5,
             pass_rate_delta: -0.25,
             quality_delta: Some(0.1),
@@ -669,6 +813,7 @@ mod tests {
             model_drift: Some("generator model".into()),
         });
         r.gate_failures = vec!["pass rate low".into()];
+        r.incomplete = true;
         r.status = BenchStatus::Failed;
         let t = render_text(&r);
         for want in [
@@ -678,6 +823,8 @@ mod tests {
             "baseline: pass rate 50.0% (-25.0 pts) | quality delta +0.100",
             "regressed: b",
             "improved: a",
+            "not run (excluded from the comparison): z",
+            "stopped early",
             "suite changed",
             "model drift: generator model",
             "gate failed: pass rate low",

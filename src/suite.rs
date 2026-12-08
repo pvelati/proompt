@@ -91,8 +91,8 @@ impl Assertion {
         }
     }
 
-    /// Check `prompt`. `quality` is the judge score when the judge ran.
-    pub fn check(&self, prompt: &str, quality: Option<f64>) -> AssertionResult {
+    /// Check `prompt` against this assertion, given what the judge returned.
+    pub fn check(&self, prompt: &str, judge: JudgeScore) -> AssertionResult {
         let lower = prompt.to_lowercase();
         let has = |v: &str| lower.contains(&v.to_lowercase());
         let (status, detail) = match self {
@@ -108,13 +108,23 @@ impl Assertion {
                 let n = estimate_tokens(prompt);
                 ((n <= *value).into(), Some(format!("~{n} tokens")))
             }
-            Self::JudgeMinQuality { value } => match quality {
-                Some(q) => ((q >= *value).into(), Some(format!("quality {q:.2}"))),
-                None => (Status::Skipped, Some("judge not enabled".into())),
+            Self::JudgeMinQuality { value } => match judge {
+                JudgeScore::Quality(q) => ((q >= *value).into(), Some(format!("quality {q:.2}"))),
+                JudgeScore::Unavailable => (Status::Failed, Some("the judge returned no score".into())),
+                JudgeScore::Disabled => (Status::Skipped, Some("judge not enabled".into())),
             },
         };
         AssertionResult { assertion: self.describe(), status, detail }
     }
+}
+
+/// What the judge contributed to a run. A judge that was enabled but failed must not let
+/// `judge-min-quality` assertions pass.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum JudgeScore {
+    Disabled,
+    Unavailable,
+    Quality(f64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -164,6 +174,17 @@ pub struct Suite {
     /// Hash of the suite text; a changed hash means results are not comparable.
     pub hash: String,
     pub cases: Vec<Case>,
+}
+
+impl Suite {
+    /// Keep the first `n` cases. A shortened suite gets a different hash, so a baseline taken
+    /// from the full suite is flagged as not comparable.
+    pub fn truncate(&mut self, n: usize) {
+        if n < self.cases.len() {
+            self.cases.truncate(n);
+            self.hash = content_hash(&format!("{}\nmax-cases {n}", self.hash));
+        }
+    }
 }
 
 fn valid_id(id: &str) -> bool {
@@ -281,7 +302,7 @@ mod tests {
     #[test]
     fn assertions_check_text_case_insensitively() {
         let p = "/goal Migrate the loader to TOML and add tests.";
-        let check = |a: Assertion| a.check(p, Some(0.8)).status;
+        let check = |a: Assertion| a.check(p, JudgeScore::Quality(0.8)).status;
         assert_eq!(check(Assertion::Contains { value: "toml".into() }), Status::Passed);
         assert_eq!(check(Assertion::Contains { value: "yaml".into() }), Status::Failed);
         assert_eq!(check(Assertion::NotContains { value: "TODO".into() }), Status::Passed);
@@ -294,10 +315,12 @@ mod tests {
         assert_eq!(check(Assertion::MaxTokens { value: 1 }), Status::Failed);
         assert_eq!(check(Assertion::JudgeMinQuality { value: 0.7 }), Status::Passed);
         assert_eq!(check(Assertion::JudgeMinQuality { value: 0.9 }), Status::Failed);
-        let skipped = Assertion::JudgeMinQuality { value: 0.5 }.check(p, None);
+        let skipped = Assertion::JudgeMinQuality { value: 0.5 }.check(p, JudgeScore::Disabled);
         assert_eq!(skipped.status, Status::Skipped);
         assert_eq!(skipped.assertion, "judge quality at least 0.50");
         assert_eq!(skipped.detail.as_deref(), Some("judge not enabled"));
+        let failed = Assertion::JudgeMinQuality { value: 0.5 }.check(p, JudgeScore::Unavailable);
+        assert_eq!(failed.status, Status::Failed, "a judge outage must not pass a quality floor");
     }
 
     #[test]

@@ -28,3 +28,7 @@
 .direnv/
 
 # Keep lockfiles tracked: Cargo.lock and flake.lock are committed.
+
+# Coverage profiles (cargo llvm-cov)
+*.profraw
+*.profdata

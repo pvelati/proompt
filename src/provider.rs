@@ -141,17 +141,21 @@ pub fn display_url(url: &Url) -> String {
     }
 }
 
+#[derive(Clone)]
 pub struct HttpProvider {
     client: Client,
     cfg: ProviderConfig,
     cache: Option<PathBuf>,
+    cache_scope: String,
 }
 
-/// One cached exchange; `request` is compared verbatim on lookup.
+/// One cached exchange; `scope` and `request` are compared verbatim on lookup.
 #[derive(Serialize, Deserialize)]
 struct CacheEntry {
     version: u32,
     endpoint: String,
+    #[serde(default)]
+    scope: String,
     request: String,
     response: String,
 }
@@ -186,7 +190,7 @@ impl HttpProvider {
         let client = builder
             .build()
             .map_err(|e| Error::Provider(format!("cannot initialise HTTP client: {}", cause_chain(&e))))?;
-        Ok(Self { client, cfg: cfg.clone(), cache: None })
+        Ok(Self { client, cfg: cfg.clone(), cache: None, cache_scope: String::new() })
     }
 
     /// Replay successful responses from, and record them into, `dir`. The directory is created on
@@ -194,6 +198,14 @@ impl HttpProvider {
     #[must_use]
     pub fn with_cache(mut self, dir: Option<PathBuf>) -> Self {
         self.cache = dir;
+        self
+    }
+
+    /// Separate cache entries for otherwise identical requests, such as benchmark repeats that must
+    /// be sampled independently. The default scope is empty.
+    #[must_use]
+    pub fn with_cache_scope(mut self, scope: String) -> Self {
+        self.cache_scope = scope;
         self
     }
 
@@ -248,25 +260,35 @@ impl HttpProvider {
             seed: self.cfg.seed,
             stream: false,
         };
-        parse_chat_response(&self.post_json("chat/completions", &body)?)
+        self.post_json("chat/completions", &body, parse_chat_response)
     }
 
-    /// POST a JSON body to `{base_url}/{path}` and return the raw (size-limited) response body.
-    pub(crate) fn post_json(&self, path: &str, body: &impl Serialize) -> Result<Vec<u8>> {
+    /// POST a JSON body to `{base_url}/{path}` and parse the (size-limited) response body. Only
+    /// responses that parse are cached, so a malformed answer is never replayed.
+    pub(crate) fn post_json<T>(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+        parse: impl Fn(&[u8]) -> Result<T>,
+    ) -> Result<T> {
         let payload =
             serde_json::to_string(body).map_err(|e| Error::Provider(format!("cannot encode request: {e}")))?;
         let endpoint = self.endpoint(path);
-        let cached = self.cache.as_deref().map(|dir| cache_file(dir, &endpoint, &payload));
-        if let Some(hit) = cached.as_deref().and_then(|f| cache_lookup(f, &endpoint, &payload)) {
-            return Ok(hit);
+        let key = CacheKey { endpoint: &endpoint, scope: &self.cache_scope, payload: &payload };
+        let cached = self.cache.as_deref().map(|dir| cache_file(dir, &key));
+        if let Some(hit) = cached.as_deref().and_then(|f| cache_lookup(f, &key)) {
+            if let Ok(v) = parse(&hit) {
+                return Ok(v);
+            }
         }
         let req = self.client.post(&endpoint).header("content-type", "application/json").body(payload.clone());
         let resp = self.authorize(req).send().map_err(|e| self.map_send_error(e))?;
         let bytes = self.read_body(resp)?;
+        let value = parse(&bytes)?;
         if let Some(file) = cached {
-            cache_store(&file, endpoint, payload, &bytes)?;
+            cache_store(&file, &key, &bytes)?;
         }
-        Ok(bytes)
+        Ok(value)
     }
 
     /// List model identifiers reported by `GET /models`.
@@ -294,24 +316,43 @@ fn is_timeout_io(e: &std::io::Error) -> bool {
     false
 }
 
-fn cache_file(dir: &Path, endpoint: &str, payload: &str) -> PathBuf {
-    let key = fnv1a64(format!("{endpoint}\n{payload}").as_bytes());
-    dir.join(format!("{key:016x}.json"))
+struct CacheKey<'a> {
+    endpoint: &'a str,
+    scope: &'a str,
+    payload: &'a str,
+}
+
+fn cache_file(dir: &Path, k: &CacheKey<'_>) -> PathBuf {
+    let text = if k.scope.is_empty() {
+        format!("{}\n{}", k.endpoint, k.payload)
+    } else {
+        format!("{}\n{}\n{}", k.endpoint, k.scope, k.payload)
+    };
+    dir.join(format!("{:016x}.json", fnv1a64(text.as_bytes())))
 }
 
 /// A missing, unreadable, or mismatching entry is a miss.
-fn cache_lookup(file: &Path, endpoint: &str, payload: &str) -> Option<Vec<u8>> {
+fn cache_lookup(file: &Path, k: &CacheKey<'_>) -> Option<Vec<u8>> {
     let text = std::fs::read_to_string(file).ok()?;
     let entry: CacheEntry = serde_json::from_str(&text).ok()?;
-    (entry.version == CACHE_VERSION && entry.endpoint == endpoint && entry.request == payload)
+    (entry.version == CACHE_VERSION
+        && entry.endpoint == k.endpoint
+        && entry.scope == k.scope
+        && entry.request == k.payload)
         .then(|| entry.response.into_bytes())
 }
 
-fn cache_store(file: &Path, endpoint: String, request: String, response: &[u8]) -> Result<()> {
+fn cache_store(file: &Path, k: &CacheKey<'_>, response: &[u8]) -> Result<()> {
     let Ok(response) = String::from_utf8(response.to_vec()) else {
         return Ok(());
     };
-    let entry = CacheEntry { version: CACHE_VERSION, endpoint, request, response };
+    let entry = CacheEntry {
+        version: CACHE_VERSION,
+        endpoint: k.endpoint.to_string(),
+        scope: k.scope.to_string(),
+        request: k.payload.to_string(),
+        response,
+    };
     let fail = |e: &dyn std::fmt::Display| Error::Output(format!("cannot write cache entry {}: {e}", file.display()));
     let text = serde_json::to_string(&entry).map_err(|e| fail(&e))?;
     if let Some(dir) = file.parent() {

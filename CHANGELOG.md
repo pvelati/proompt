@@ -46,6 +46,19 @@ All notable changes to this project are documented here. The format follows
 - CI enforces at least 95% line coverage (`cargo llvm-cov`).
 - Minimum supported Rust version is now 1.89 (required by the YAML parser).
 
+### Fixed (pre-release review)
+
+- `batch` could recurse when an item put a global flag before `batch` (for example `["-q", "batch"]`).
+  Items are now parsed with the real argument parser, and children carry `PROOMPT_IN_BATCH=1`. The
+  parent's `--model`, `--quiet` and `--verbose` are forwarded as well as `--config`.
+- A judge outage no longer passes `judge-min-quality` assertions: they fail with "the judge returned no
+  score" (they are still skipped without `--judge`).
+- `--cache` stores a response only after it parses, so a malformed reply is never replayed.
+- `--cache` with `--repeats N` keeps N distinct samples (one cache scope per repeat).
+- Baseline comparisons cover only cases present in both runs and list `missing_cases`; `--max-drop` fails
+  when any baseline case did not run. A run stopped by
+  `--max-total-tokens` is `incomplete` and fails any gate. `--max-cases` changes the suite hash.
+
 ## [0.1.0] - unreleased
 
 ### Added

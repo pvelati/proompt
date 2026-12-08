@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Parser, Subcommand};
 use serde_json::json;
 
-use proompt::bench::{self, BenchOptions, BenchReport, BenchStatus, Gates};
+use proompt::bench::{self, BenchOptions, BenchReport, BenchStatus, Execution, Gates};
 use proompt::bundle::{self, BundleRequest};
 use proompt::calibrate::{self, Scored};
 use proompt::config::{
@@ -514,7 +514,7 @@ fn bench_cmd(cli: &Cli, a: &BenchArgs, diag: &Diag) -> Result<u8> {
         None => suite::default_suite()?,
     };
     if let Some(n) = to_usize(a.max_cases) {
-        suite.cases.truncate(n);
+        suite.truncate(n);
     }
     let baseline = match &a.baseline {
         Some(p) => Some(bench::Baseline::parse(&input::read_text_file(p)?)?),
@@ -552,46 +552,19 @@ fn bench_cmd(cli: &Cli, a: &BenchArgs, diag: &Diag) -> Result<u8> {
         display_url(&cfg.provider.base_url)
     ));
 
-    let (runs, warnings, estimate) = if a.dry_run {
-        (Vec::new(), Vec::new(), Some(bench::estimate(&cfg, &suite, opts, a.judge)))
+    let mut report = if a.dry_run {
+        BenchReport::new(
+            &cfg,
+            &suite,
+            a.judge,
+            Execution::default(),
+            Some(bench::estimate(&cfg, &suite, opts, a.judge)),
+        )
     } else {
-        let (runs, warnings) =
-            bench::run(&provider, &cfg, judge.as_ref(), &suite, opts, |r| diag.info(&bench::run_line(r)));
-        (runs, warnings, None)
+        let exec = bench::run(&provider, &cfg, judge.as_ref(), &suite, opts, |r| diag.info(&bench::run_line(r)));
+        BenchReport::new(&cfg, &suite, a.judge, exec, None)
     };
-    let mut report = BenchReport {
-        schema_version: proompt::JSON_SCHEMA_VERSION,
-        proompt_version: proompt::VERSION,
-        command: "bench",
-        status: if a.dry_run { BenchStatus::DryRun } else { BenchStatus::Passed },
-        suite: bench::SuiteInfo { name: suite.name.clone(), hash: suite.hash.clone(), cases: suite.cases.len() },
-        generator_model: cfg.provider.generator_model.clone(),
-        target_model: cfg.target.id.clone(),
-        reported_models: bench::reported_models(&runs),
-        controls: cfg.controls,
-        judge: a.judge,
-        summary: bench::summarize(&runs),
-        runs,
-        baseline: None,
-        gate_failures: Vec::new(),
-        estimate,
-        warnings,
-    };
-    if !a.dry_run {
-        report.baseline = baseline.as_ref().map(|b| bench::compare(&report, b));
-        if let Some(c) = &report.baseline {
-            if let Some(d) = &c.model_drift {
-                report.warnings.push(format!("model drift since the baseline: {d}"));
-            }
-            if c.suite_changed {
-                report.warnings.push("the suite changed since the baseline; results may not be comparable".into());
-            }
-        }
-        report.gate_failures = bench::check_gates(&report, Gates { fail_under: a.fail_under, max_drop: a.max_drop });
-        if !report.gate_failures.is_empty() {
-            report.status = BenchStatus::Failed;
-        }
-    }
+    bench::finalize(&mut report, baseline.as_ref(), Gates { fail_under: a.fail_under, max_drop: a.max_drop });
     for w in &report.warnings {
         diag.warn(w);
     }
@@ -1061,20 +1034,54 @@ struct BatchItem {
     args: Vec<String>,
 }
 
-fn batch_item(line: &str) -> std::result::Result<BatchItem, String> {
+/// Set on every batch child so a nested batch is refused even if argument checks were bypassed.
+const ENV_IN_BATCH: &str = "PROOMPT_IN_BATCH";
+
+/// Parse and vet one batch line. Returns the item and the global flags it already sets, so the
+/// parent's flags are forwarded only where the item does not override them.
+fn batch_item(line: &str) -> std::result::Result<(BatchItem, Option<Cli>), String> {
     let item: BatchItem = serde_json::from_str(line).map_err(|e| format!("invalid batch item: {e}"))?;
-    match item.args.first().map(String::as_str) {
-        None => return Err("args must not be empty".into()),
-        Some("batch") => return Err("batch items cannot run batch".into()),
-        _ => {}
+    if item.args.is_empty() {
+        return Err("args must not be empty".into());
     }
     if item.args.iter().any(|a| a == "--format" || a.starts_with("--format=")) {
         return Err("batch items always use --format json; remove --format".into());
     }
-    Ok(item)
+    // Arguments that clap rejects cannot reach any subcommand; the child reports the error.
+    let parsed = Cli::try_parse_from(std::iter::once("proompt").chain(item.args.iter().map(String::as_str))).ok();
+    if matches!(parsed.as_ref().map(|c| &c.command), Some(Command::Batch(_))) {
+        return Err("batch items cannot run batch".into());
+    }
+    Ok((item, parsed))
+}
+
+/// The child command line: global flags from the parent that the item does not set, then
+/// `--format json`, then the item's own arguments.
+fn batch_child_args(cli: &Cli, item: &BatchItem, parsed: Option<&Cli>) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = Vec::new();
+    let sets = |f: fn(&Cli) -> bool| parsed.is_some_and(f);
+    if let Some(c) = cli.config.as_ref().filter(|_| !sets(|p| p.config.is_some())) {
+        args.extend(["--config".into(), c.clone().into_os_string()]);
+    }
+    if let Some(m) = cli.model.as_ref().filter(|_| !sets(|p| p.model.is_some())) {
+        args.extend(["--model".into(), m.into()]);
+    }
+    let item_verbosity = sets(|p| p.quiet || p.verbose);
+    if cli.quiet && !item_verbosity {
+        args.push("--quiet".into());
+    }
+    if cli.verbose && !item_verbosity {
+        args.push("--verbose".into());
+    }
+    args.extend(["--format".into(), "json".into()]);
+    args.extend(item.args.iter().map(Into::into));
+    args
 }
 
 fn batch_cmd(cli: &Cli, a: &BatchArgs) -> Result<u8> {
+    if std::env::var_os(ENV_IN_BATCH).is_some() {
+        return Err(Error::Input("batch cannot run inside a batch item".into()));
+    }
     let text = match &a.input {
         Some(p) => input::read_text_file(p)?,
         None => input::read_limited(std::io::stdin().lock(), "standard input")?,
@@ -1097,14 +1104,10 @@ fn batch_cmd(cli: &Cli, a: &BatchArgs) -> Result<u8> {
                 let code = Error::Input(String::new()).exit_code();
                 json!({"id": null, "line": n + 1, "exit_code": code, "report": null, "stderr": msg})
             }
-            Ok(item) => {
-                let mut cmd = std::process::Command::new(&exe);
-                if let Some(c) = &cli.config {
-                    cmd.arg("--config").arg(c);
-                }
-                let out = cmd
-                    .args(&item.args)
-                    .args(["--format", "json"])
+            Ok((item, parsed)) => {
+                let out = std::process::Command::new(&exe)
+                    .args(batch_child_args(cli, &item, parsed.as_ref()))
+                    .env(ENV_IN_BATCH, "1")
                     .stdin(std::process::Stdio::null())
                     .output()
                     .map_err(|e| Error::Output(format!("cannot run {}: {e}", exe.display())))?;

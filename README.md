@@ -386,7 +386,8 @@ See [SECURITY.md](SECURITY.md).
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Changes are tracked in [CHANGELOG.md](CHANGELOG.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Changes are tracked in [CHANGELOG.md](CHANGELOG.md). The design is
+described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and planned work in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## License
 

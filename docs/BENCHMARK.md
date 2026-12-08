@@ -28,9 +28,13 @@ proompt bench --baseline bench.json --max-drop 0.1 --fail-under 0.8 --github-ann
 - Exit `0` unless a gate fails (`--fail-under`, `--max-drop`): then exit `6`. Failed cases alone do not
   change the exit code. Read `summary.pass_rate` or use a gate.
 - `--max-total-tokens` stops starting new runs once the whole benchmark has used that much budget.
-  `--total-token-budget` still limits each case run.
+  `--total-token-budget` still limits each case run. A stopped run sets `incomplete: true`, and any gate
+  then fails, because a partial run cannot prove the gate.
+- `--max-cases N` runs only the first `N` cases. The suite hash changes, so a baseline from the full suite
+  is reported as `suite_changed`.
 - `--cache DIR` records every request and response. A rerun with identical requests replays them
-  without contacting the endpoint (see [CI](CI.md#benchmarks-in-ci)). `--seed N` asks the server for
+  without contacting the endpoint (see [CI](CI.md#benchmarks-in-ci)). Each repeat has its own cache
+  entries, so `--repeats N` still records N samples. Only responses that parse are stored. `--seed N` asks the server for
   reproducible sampling, when it supports that.
 - All `generate` search options apply per case: `--strategy`, `--candidates`, `--rounds`, `--preset`.
 
@@ -66,7 +70,7 @@ Text matching is case-insensitive and applies to the primary instruction.
 | `starts-with`       | `"value": "/goal"`          | it starts with the value (leading whitespace ignored) |
 | `max-chars`         | `"value": 400`              | at most that many Unicode scalar values              |
 | `max-tokens`        | `"value": 80`               | at most that many estimated tokens                   |
-| `judge-min-quality` | `"value": 0.7`              | Jev quality is at least the value; **skipped** without `--judge` |
+| `judge-min-quality` | `"value": 0.7`              | Jev quality is at least the value; **skipped** without `--judge`, **failed** if the judge returned no score |
 
 A run **passes** when the instruction is valid and no assertion failed. Skipped assertions do not fail a
 run.
@@ -97,13 +101,18 @@ prompts.
 `--baseline FILE` compares with an earlier `bench --format json` report (or `--report` file). The JSON
 `baseline` field and the text summary show:
 
-- `pass_rate_delta` and `quality_delta`;
-- `regressed_cases` (passed in the baseline, fail now) and `improved_cases`;
+- `pass_rate_delta` and `quality_delta`, computed over the cases present in both runs
+  (`compared_cases`);
+- `missing_cases`: baseline cases that did not run this time. They are excluded from the deltas and
+  listed in a warning;
+- `regressed_cases` (pass rate fell compared with the baseline) and `improved_cases`;
 - `suite_changed`, when the suite hash differs, so the comparison is not like for like;
 - `model_drift`, when the generator model name or the models reported by the endpoint differ. This is a
   warning, not a failure.
 
-`--max-drop D` fails when the pass rate is more than `D` below the baseline.
+`--max-drop D` fails when the pass rate is more than `D` below the baseline. It also fails when any
+baseline case did not run (or no case is shared), because a partial comparison cannot prove the gate.
+Refresh the baseline after renaming or removing cases.
 
 ## Related commands
 

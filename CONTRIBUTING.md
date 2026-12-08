@@ -1,6 +1,8 @@
 # Contributing to Proompt
 
-Proompt is in private v0.1 development. Keep changes inside the MVP scope defined in `GOAL.md`.
+Proompt is in private development. `GOAL.md` defines the MVP scope. Planned work is in
+[docs/ROADMAP.md](docs/ROADMAP.md), and the module layout and the invariants every change must keep are in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Proompt never executes the instructions it generates.
 
 ## Environment
 

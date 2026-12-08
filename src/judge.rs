@@ -169,6 +169,7 @@ pub fn check_policy(cfg: &JudgeConfig) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone)]
 pub struct Judge {
     http: HttpProvider,
     model: String,
@@ -196,11 +197,17 @@ impl Judge {
         self
     }
 
+    /// See [`HttpProvider::with_cache_scope`].
+    #[must_use]
+    pub fn with_cache_scope(mut self, scope: String) -> Self {
+        self.http = self.http.with_cache_scope(scope);
+        self
+    }
+
     /// Judge one instruction. `min_confidence` marks answers for human review.
     pub fn evaluate(&self, kind: InstructionType, instruction: &str, min_confidence: f64) -> Result<Judgement> {
         let body = build_request(&self.model, kind, instruction);
-        let bytes = self.http.post_json("systemone", &body)?;
-        parse_response(&bytes, kind, min_confidence)
+        self.http.post_json("systemone", &body, |b| parse_response(b, kind, min_confidence))
     }
 }
 
@@ -425,10 +432,12 @@ pub fn combine(model: String, a_first: Vote, b_first: Vote) -> Pairwise {
 impl Judge {
     /// Ask which of two instructions is better, in both orders.
     pub fn compare(&self, kind: InstructionType, a: &str, b: &str) -> Result<Pairwise> {
-        let bytes = self.http.post_json("systemone", &build_pair_request(&self.model, kind, a, b))?;
-        let (model, a_first) = parse_pair_response(&bytes, true)?;
-        let bytes = self.http.post_json("systemone", &build_pair_request(&self.model, kind, b, a))?;
-        let (_, b_first) = parse_pair_response(&bytes, false)?;
+        let (model, a_first) = self
+            .http
+            .post_json("systemone", &build_pair_request(&self.model, kind, a, b), |r| parse_pair_response(r, true))?;
+        let (_, b_first) = self
+            .http
+            .post_json("systemone", &build_pair_request(&self.model, kind, b, a), |r| parse_pair_response(r, false))?;
         Ok(combine(model, a_first, b_first))
     }
 }

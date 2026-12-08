@@ -193,12 +193,15 @@ empty.
   "runs": [ CaseRun ],
   "baseline": Comparison | null,
   "gate_failures": ["pass rate 0.800 is below --fail-under 0.900"],
+  "incomplete": false,
   "estimate": Estimate | null,
   "warnings": []
 }
 ```
 
-`status` is `failed` only when a gate failed (exit 6). With `--dry-run`, `summary` is zeroed, `runs` is
+`status` is `failed` only when a gate failed (exit 6). `incomplete` is true when `--max-total-tokens`
+stopped the run early; any gate then fails. A `judge-min-quality` assertion is `skipped` without `--judge`
+and `failed` (detail `"the judge returned no score"`) when the judge was enabled but returned nothing. With `--dry-run`, `summary` is zeroed, `runs` is
 empty, and `estimate` is set.
 
 **CaseRun**:
@@ -214,9 +217,13 @@ empty, and `estimate` is set.
 **Comparison** (`--baseline`):
 
 ```json
-{ "baseline_pass_rate": 0.9, "pass_rate_delta": -0.1, "quality_delta": -0.02 | null,
-  "regressed_cases": ["..."], "improved_cases": [], "suite_changed": false, "model_drift": "..." | null }
+{ "compared_cases": 10, "baseline_pass_rate": 0.9, "pass_rate_delta": -0.1, "quality_delta": -0.02 | null,
+  "missing_cases": [], "regressed_cases": ["..."], "improved_cases": [], "suite_changed": false,
+  "model_drift": "..." | null }
 ```
+
+Rates and deltas cover only the cases present in both runs. `missing_cases` lists baseline cases that did
+not run this time.
 
 `--junit FILE` writes one `<testcase>` per run; a failed run gets a `<failure>` naming the failed assertions or the error.
 
@@ -270,7 +277,9 @@ Metrics that are undefined for the data (for example `kappa` with only one label
 ```
 
 `report` is the item's own JSON report (as if run with `--format json`), or `null` when the item could not
-be run or printed no JSON. The process exits with the first non-zero item exit code, or 0.
+be run or printed no JSON. The process exits with the first non-zero item exit code, or 0. Items cannot
+run `batch` (even behind global flags) and cannot set `--format`. The parent's `--config`, `--model`,
+`--quiet` and `--verbose` are forwarded unless the item sets its own.
 
 ## `models`
 
