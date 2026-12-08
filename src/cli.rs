@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Parser, Subcommand};
 use serde_json::json;
 
+use proompt::bench::{self, BenchOptions, BenchReport, BenchStatus, Gates};
 use proompt::bundle::{self, BundleRequest};
 use proompt::config::{
     self, CliOverrides, Config, Depth, EnvOverrides, Objective, Preset, Reasoning, Strategy, Verbosity, ENV_API_KEY,
@@ -21,6 +22,7 @@ use proompt::optimizer::{self, ArtifactRole, ContextDoc, Estimate, Mode, Optimiz
 use proompt::output::{self, FileValidation, Format, Report};
 use proompt::provider::{display_url, HttpProvider};
 use proompt::search::{self, SearchOptions, DEFAULT_ROUNDS, MAX_ROUNDS};
+use proompt::suite;
 use proompt::tokens::{estimate_tokens, TokenCount};
 use proompt::validation::{validate_prompt, InstructionType, ValidationReport};
 
@@ -87,6 +89,75 @@ pub enum Command {
     },
     /// List or show runs stored in the file-based history
     History(HistoryArgs),
+    /// Benchmark the optimizer on a suite of synthetic tasks (scores generated instructions; never runs them)
+    Bench(BenchArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct BenchArgs {
+    /// Suite file (JSON Lines); default: the built-in suite
+    #[arg(long, value_name = "FILE")]
+    pub suite: Option<PathBuf>,
+    /// Run each case N times (1-20) to measure stability
+    #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=20))]
+    pub repeats: u32,
+    /// Only run the first N cases
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    pub max_cases: Option<u64>,
+    /// Score every instruction with the Jev judge (enables judge-min-quality assertions)
+    #[arg(long)]
+    pub judge: bool,
+    /// Candidates per case, as in generate (2-5)
+    #[arg(long, value_name = "N", requires = "judge", value_parser = clap::value_parser!(u32).range(2..=i64::from(MAX_CANDIDATES)))]
+    pub candidates: Option<u32>,
+    /// Improvement rounds for --strategy reflect (1-10, default 3)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_ROUNDS)))]
+    pub rounds: Option<u32>,
+    /// Strategy: single, refine, reflect (reflect requires --judge)
+    #[arg(long, value_name = "STRATEGY")]
+    pub strategy: Option<Strategy>,
+    /// Preset: light, medium, heavy (explicit flags win)
+    #[arg(long, value_name = "PRESET")]
+    pub preset: Option<Preset>,
+    /// Maximum LLM requests per optimization run (1-5)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=5))]
+    pub max_iterations: Option<u32>,
+    /// Maximum output tokens per request
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    pub max_output_tokens: Option<u32>,
+    /// Token budget per case run
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    pub total_token_budget: Option<u64>,
+    /// Stop starting new runs once this many budget tokens were used across the whole benchmark
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    pub max_total_tokens: Option<u64>,
+    /// Sampling seed sent to the generator
+    #[arg(long, value_name = "N")]
+    pub seed: Option<u64>,
+    /// Cache identical requests in DIR; a rerun replays them without contacting the endpoints
+    #[arg(long, value_name = "DIR")]
+    pub cache: Option<PathBuf>,
+    /// Previous `bench --format json` report to compare against (regressions, model drift)
+    #[arg(long, value_name = "FILE")]
+    pub baseline: Option<PathBuf>,
+    /// Fail (exit 6) when the pass rate (0-1) is below this value
+    #[arg(long, value_name = "RATE", value_parser = unit_interval)]
+    pub fail_under: Option<f64>,
+    /// Fail (exit 6) when the pass rate drops more than D (0-1) below the baseline
+    #[arg(long, value_name = "D", requires = "baseline", value_parser = unit_interval)]
+    pub max_drop: Option<f64>,
+    /// Also write the JSON report to FILE (replaced if it exists)
+    #[arg(long, value_name = "FILE")]
+    pub report: Option<PathBuf>,
+    /// Also write a JUnit XML report to FILE (replaced if it exists)
+    #[arg(long, value_name = "FILE")]
+    pub junit: Option<PathBuf>,
+    /// Emit GitHub Actions error annotations on stderr for failed runs and gates
+    #[arg(long)]
+    pub github_annotations: bool,
+    /// Print a worst-case cost estimate without sending anything
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]
@@ -303,6 +374,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Models(_) => "models",
         Command::Config { .. } => "config",
         Command::History(_) => "history",
+        Command::Bench(_) => "bench",
     }
 }
 
@@ -330,6 +402,7 @@ pub fn run(cli: Cli) -> u8 {
         Command::Models(a) => models(&cli, a, &diag),
         Command::Config { action } => config_cmd(&cli, action),
         Command::History(a) => history_cmd(&cli, a),
+        Command::Bench(a) => bench_cmd(&cli, a, &diag),
     };
     match result {
         Ok(code) => code,
@@ -377,10 +450,134 @@ fn run_config(cli: &Cli, r: &RunArgs) -> Result<Config> {
         p.apply(&mut overrides);
     }
     let cfg = load_config(cli, overrides)?;
-    if cfg.controls.strategy == Strategy::Reflect && !r.judge {
+    require_judge_for_reflect(&cfg, r.judge)?;
+    Ok(cfg)
+}
+
+fn require_judge_for_reflect(cfg: &Config, judge: bool) -> Result<()> {
+    if cfg.controls.strategy == Strategy::Reflect && !judge {
         return Err(Error::Config("strategy 'reflect' requires --judge".into()));
     }
-    Ok(cfg)
+    Ok(())
+}
+
+fn bench_cmd(cli: &Cli, a: &BenchArgs, diag: &Diag) -> Result<u8> {
+    let mut suite = match &a.suite {
+        Some(p) => suite::parse(&p.display().to_string(), &input::read_text_file(p)?)?,
+        None => suite::default_suite()?,
+    };
+    if let Some(n) = to_usize(a.max_cases) {
+        suite.cases.truncate(n);
+    }
+    let baseline = match &a.baseline {
+        Some(p) => Some(bench::Baseline::parse(&input::read_text_file(p)?)?),
+        None => None,
+    };
+    let mut overrides = CliOverrides {
+        generator_model: cli.model.clone(),
+        strategy: a.strategy,
+        max_output_tokens: a.max_output_tokens,
+        total_token_budget: a.total_token_budget,
+        max_iterations: a.max_iterations,
+        seed: a.seed,
+        ..CliOverrides::default()
+    };
+    if let Some(p) = a.preset {
+        p.apply(&mut overrides);
+    }
+    let cfg = load_config(cli, overrides)?;
+    require_judge_for_reflect(&cfg, a.judge)?;
+    let provider = HttpProvider::new(&cfg.provider)?.with_cache(a.cache.clone());
+    let judge = if a.judge { Some(Judge::new(&cfg.judge)?.with_cache(a.cache.clone())) } else { None };
+    let opts = BenchOptions {
+        repeats: a.repeats,
+        search: SearchOptions {
+            candidates: a.candidates.unwrap_or(1),
+            rounds: search::rounds_for(cfg.controls.strategy, a.rounds.unwrap_or(DEFAULT_ROUNDS)),
+        },
+        max_total_tokens: a.max_total_tokens,
+    };
+    diag.info(&format!(
+        "suite {} | {} case(s) x {} repeat(s) | endpoint {}",
+        suite.name,
+        suite.cases.len(),
+        a.repeats,
+        display_url(&cfg.provider.base_url)
+    ));
+
+    let (runs, warnings, estimate) = if a.dry_run {
+        (Vec::new(), Vec::new(), Some(bench::estimate(&cfg, &suite, opts, a.judge)))
+    } else {
+        let (runs, warnings) =
+            bench::run(&provider, &cfg, judge.as_ref(), &suite, opts, |r| diag.info(&bench::run_line(r)));
+        (runs, warnings, None)
+    };
+    let mut report = BenchReport {
+        schema_version: proompt::JSON_SCHEMA_VERSION,
+        proompt_version: proompt::VERSION,
+        command: "bench",
+        status: if a.dry_run { BenchStatus::DryRun } else { BenchStatus::Passed },
+        suite: bench::SuiteInfo { name: suite.name.clone(), hash: suite.hash.clone(), cases: suite.cases.len() },
+        generator_model: cfg.provider.generator_model.clone(),
+        target_model: cfg.target.id.clone(),
+        reported_models: bench::reported_models(&runs),
+        controls: cfg.controls,
+        judge: a.judge,
+        summary: bench::summarize(&runs),
+        runs,
+        baseline: None,
+        gate_failures: Vec::new(),
+        estimate,
+        warnings,
+    };
+    if !a.dry_run {
+        report.baseline = baseline.as_ref().map(|b| bench::compare(&report, b));
+        if let Some(c) = &report.baseline {
+            if let Some(d) = &c.model_drift {
+                report.warnings.push(format!("model drift since the baseline: {d}"));
+            }
+            if c.suite_changed {
+                report.warnings.push("the suite changed since the baseline; results may not be comparable".into());
+            }
+        }
+        report.gate_failures = bench::check_gates(&report, Gates { fail_under: a.fail_under, max_drop: a.max_drop });
+        if !report.gate_failures.is_empty() {
+            report.status = BenchStatus::Failed;
+        }
+    }
+    for w in &report.warnings {
+        diag.warn(w);
+    }
+    if a.github_annotations {
+        for r in &report.runs {
+            if let Some(m) = bench::failure_message(r) {
+                eprintln!(
+                    "::warning title={}::{}",
+                    gh_escape(&format!("proompt bench {}#{}", r.case, r.repeat), true),
+                    gh_escape(&m, false)
+                );
+            }
+        }
+        for g in &report.gate_failures {
+            eprintln!("::error title=proompt bench gate::{}", gh_escape(g, false));
+        }
+    }
+    let json = output::to_json(&report)?;
+    if let Some(p) = &a.report {
+        output::write_file_safely(p, &json, true)?;
+    }
+    if let Some(p) = &a.junit {
+        output::write_file_safely(p, &bench::junit(&report), true)?;
+    }
+    print_stdout(&match cli.format {
+        Format::Json => json,
+        Format::Text => bench::render_text(&report),
+        Format::Markdown => bench::render_markdown(&report),
+    })?;
+    if report.status == BenchStatus::Failed {
+        return Ok(Error::Validation(report.gate_failures.join("; ")).exit_code());
+    }
+    Ok(0)
 }
 
 fn read_run_input(r: &RunArgs) -> Result<(String, Vec<ContextDoc>)> {

@@ -1026,3 +1026,112 @@ fn cache_replays_identical_requests_and_seed_is_sent() {
     let o = run(h.path(), &args, &env, None);
     assert_eq!(o.status.code(), Some(5));
 }
+
+const BENCH_SUITE: &str = r#"# synthetic
+{"id":"goal-a","type":"goal","input":"Migrate config to TOML","assertions":[{"type":"contains","value":"toml"},{"type":"judge-min-quality","value":0.5}]}
+{"id":"user-b","type":"user","mode":"optimize","input":"please summarize","assertions":[{"type":"contains","value":"bullet"}]}
+"#;
+
+#[test]
+fn bench_scores_cases_writes_reports_and_compares_with_a_baseline() {
+    let h = home();
+    let suite = h.path().join("suite.jsonl");
+    std::fs::write(&suite, BENCH_SUITE).unwrap();
+    let report = h.path().join("bench.json");
+    let junit = h.path().join("junit.xml");
+    let (s, r, j) = (suite.to_str().unwrap(), report.to_str().unwrap(), junit.to_str().unwrap());
+
+    let server =
+        MockServer::start(vec![ok_candidate("/goal Migrate the config to TOML."), ok_candidate("Summarize the text.")]);
+    let env = [("PROOMPT_BASE_URL", server.base_url.as_str())];
+    let args = ["bench", "--suite", s, "--report", r, "--junit", j, "--github-annotations", "--seed", "3"];
+    let o = run(h.path(), &[&args[..], &["--format", "json"]].concat(), &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let v = json(&o);
+    assert_eq!(v["command"], "bench");
+    assert_eq!(v["status"], "passed");
+    assert_eq!(v["summary"]["runs"], 2);
+    assert_eq!(v["summary"]["pass_rate"], 0.5);
+    assert_eq!(v["reported_models"], serde_json::json!(["synthetic-model"]));
+    assert_eq!(v["runs"][0]["assertions"][1]["status"], "skipped");
+    assert_eq!(v["runs"][1]["passed"], false);
+    assert_eq!(std::fs::read_to_string(&report).unwrap(), stdout(&o));
+    let xml = std::fs::read_to_string(&junit).unwrap();
+    assert!(xml.contains("failures=\"1\"") && xml.contains("name=\"user-b#1\""), "{xml}");
+    assert!(
+        stderr(&o).contains("::warning title=proompt bench user-b#1::failed: contains \"bullet\""),
+        "{}",
+        stderr(&o)
+    );
+    assert_eq!(server.requests()[0].json()["seed"], 3);
+
+    // Both cases now fail: the regression gate trips and the model drift is reported.
+    let server = MockServer::start(vec![ok_candidate("/goal Migrate the config."), ok_candidate("Summarize.")]);
+    let env = [("PROOMPT_BASE_URL", server.base_url.as_str())];
+    let args =
+        ["bench", "--suite", s, "--baseline", r, "--max-drop", "0.1", "--fail-under", "0.4", "--github-annotations"];
+    let o = run(h.path(), &[&args[..], &["--model", "other-gen"]].concat(), &env, None);
+    assert_eq!(o.status.code(), Some(6), "{}", stderr(&o));
+    let text = stdout(&o);
+    for want in [
+        "regressed: goal-a",
+        "model drift: generator model",
+        "gate failed: pass rate dropped by 0.500",
+        "status: failed",
+    ] {
+        assert!(text.contains(want), "{want}\n{text}");
+    }
+    assert!(stderr(&o).contains("::error title=proompt bench gate::pass rate 0.000 is below --fail-under 0.400"));
+    assert!(stderr(&o).contains("warning: model drift since the baseline"));
+
+    // The budget cap stops the benchmark before the second run.
+    let server = MockServer::start(vec![ok_candidate("/goal Migrate the config to TOML.")]);
+    let env = [("PROOMPT_BASE_URL", server.base_url.as_str())];
+    let o = run(h.path(), &["bench", "--suite", s, "--max-total-tokens", "1", "--format", "markdown"], &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let md = stdout(&o);
+    assert!(md.contains("| goal-a#1 | goal | pass |") && md.contains("stopped after 1 run(s)"), "{md}");
+}
+
+#[test]
+fn bench_with_judge_checks_quality_and_rejects_bad_input() {
+    let h = home();
+    let suite = h.path().join("suite.jsonl");
+    std::fs::write(&suite, BENCH_SUITE.lines().take(2).collect::<Vec<_>>().join("\n")).unwrap();
+    let s = suite.to_str().unwrap();
+    let gen = MockServer::start(vec![
+        ok_candidate("/goal Migrate the config to TOML."),
+        ok_candidate("/goal Migrate the config to TOML."),
+    ]);
+    let judge = MockServer::start(vec![jev(0.9, 0.0, "goal", 3.0), jev(0.2, 0.9, "goal", 1.0)]);
+    let env = [("PROOMPT_BASE_URL", gen.base_url.as_str()), ("PROOMPT_JUDGE_BASE_URL", judge.base_url.as_str())];
+    let o = run(h.path(), &["bench", "--suite", s, "--judge", "--repeats", "2", "--format", "json"], &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let v = json(&o);
+    assert_eq!(v["runs"][0]["passed"], true);
+    assert_eq!(v["runs"][1]["passed"], false);
+    assert_eq!(v["runs"][1]["assertions"][1]["status"], "failed");
+    assert!(v["summary"]["mean_quality"].as_f64().is_some());
+
+    let o = run(
+        h.path(),
+        &["bench", "--dry-run", "--judge", "--candidates", "2", "--max-cases", "1", "--format", "json"],
+        &env,
+        None,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let v = json(&o);
+    assert_eq!(v["status"], "dry-run");
+    assert_eq!(v["suite"]["name"], "builtin:default");
+    assert_eq!(v["estimate"]["judge_requests"], 2);
+
+    let bad = h.path().join("bad.jsonl");
+    std::fs::write(&bad, "{\"id\":\"x\"}").unwrap();
+    let o = run(h.path(), &["bench", "--suite", bad.to_str().unwrap()], &[], None);
+    assert_eq!(o.status.code(), Some(4));
+    assert!(stderr(&o).contains("bad.jsonl:1: invalid case"));
+    let o = run(h.path(), &["bench", "--strategy", "reflect", "--dry-run"], &[], None);
+    assert_eq!(o.status.code(), Some(3));
+    let o = run(h.path(), &["bench", "--dry-run", "--baseline", bad.to_str().unwrap()], &[], None);
+    assert_eq!(o.status.code(), Some(4));
+}
