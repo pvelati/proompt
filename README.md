@@ -38,6 +38,18 @@ configure.
 - `config show|path|init`: inspect configuration or create a safe initial file.
 - Text, Markdown, and stable JSON output (see [docs/JSON_SCHEMA.md](docs/JSON_SCHEMA.md)).
 
+## Supported platforms
+
+| OS      | architectures      | CI (native runner)                         |
+|---------|--------------------|--------------------------------------------|
+| Linux   | x86_64, aarch64    | `ubuntu-24.04`, `ubuntu-24.04-arm` (+ Nix) |
+| macOS   | aarch64            | `macos-15` (+ Nix)                         |
+| Windows | x86_64, aarch64    | `windows-2025`, `windows-11-arm`           |
+
+NixOS is the primary development platform. Every CI target runs clippy, the full test suite, a release
+build, and a smoke test natively. Manual (`workflow_dispatch`) CI runs also attach the release binaries as
+workflow artifacts that are kept for 7 days. Nothing is published as a release or package.
+
 ## Installation
 
 With Nix (no global Rust needed):
@@ -118,8 +130,8 @@ before writing anything. Files are written atomically through a temporary file w
 
 Precedence: **CLI arguments > environment variables > configuration file > built-in defaults.**
 
-The configuration file is TOML, located at `$XDG_CONFIG_HOME/proompt/config.toml` (or
-`~/.config/proompt/config.toml`). You can override the location with `--config PATH` or `PROOMPT_CONFIG`.
+The configuration file is TOML, located at `$XDG_CONFIG_HOME/proompt/config.toml`. If that is not set,
+Proompt uses `%APPDATA%\proompt\config.toml` on Windows and `~/.config/proompt/config.toml` elsewhere. You can override the location with `--config PATH` or `PROOMPT_CONFIG`.
 Unknown keys are rejected, and the configuration is validated before any request is sent. See
 [config.example.toml](config.example.toml). `proompt config init` writes that example and never overwrites
 an existing file.
@@ -203,6 +215,7 @@ See [SECURITY.md](SECURITY.md).
   Nothing is written until generation succeeds.
 - TLS uses rustls with the `ring` provider. That rustls version marks `ring` as deprecated, and the `ring`
   provider has no post-quantum key exchange. For the default loopback HTTP endpoint this has no effect.
+- On Windows, written files keep the default ACLs. The `0600` mode applies only on Unix.
 - One target model profile (Qwen4-35B-A3B) is built in. Other targets are out of scope for v0.1.
 - No license has been selected yet.
 

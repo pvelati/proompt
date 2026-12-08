@@ -247,37 +247,43 @@ fn open_new(path: &Path) -> std::io::Result<std::fs::File> {
 ///
 /// Content goes to a temporary file in the same directory first. Without
 /// `force`, the temporary file is hard-linked into place, which fails
-/// atomically if `dest` exists. With `force`, it atomically replaces `dest`.
+/// atomically if `dest` exists; on filesystems without hard links the
+/// content is written through an exclusive `create_new` open instead. With
+/// `force`, the temporary file atomically replaces `dest`.
 pub fn write_file_safely(dest: &Path, content: &str, force: bool) -> Result<()> {
     let dir = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = dest.file_name().ok_or_else(|| Error::Output(format!("invalid output path {}", dest.display())))?;
     let tmp = dir.join(format!(".{}.proompt-{}.tmp", name.to_string_lossy(), std::process::id()));
-    let write = || -> std::io::Result<()> {
-        let mut f = open_new(&tmp)?;
-        f.write_all(content.as_bytes())?;
-        f.sync_all()
-    };
-    if let Err(e) = write() {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(Error::Output(format!("cannot write {}: {e}", tmp.display())));
-    }
-    let placed = if force {
-        std::fs::rename(&tmp, dest)
-    } else {
-        let r = std::fs::hard_link(&tmp, dest);
-        let _ = std::fs::remove_file(&tmp);
+    let write_to = |path: &Path| -> std::io::Result<()> {
+        let mut f = open_new(path)?;
+        let r = f.write_all(content.as_bytes()).and_then(|()| f.sync_all());
+        if r.is_err() {
+            // Only remove a file this call created.
+            let _ = std::fs::remove_file(path);
+        }
         r
     };
-    match placed {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                Err(Error::FileExists(dest.display().to_string()))
-            } else {
-                Err(Error::Output(format!("cannot write {}: {e}", dest.display())))
-            }
+    let map_err = |e: std::io::Error| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            Error::FileExists(dest.display().to_string())
+        } else {
+            Error::Output(format!("cannot write {}: {e}", dest.display()))
         }
+    };
+    write_to(&tmp).map_err(|e| Error::Output(format!("cannot write {}: {e}", tmp.display())))?;
+    if force {
+        return std::fs::rename(&tmp, dest).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            map_err(e)
+        });
+    }
+    let linked = std::fs::hard_link(&tmp, dest);
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(map_err(e)),
+        // No hard-link support (e.g. FAT/exFAT, some network filesystems).
+        Err(_) => write_to(dest).map_err(map_err),
     }
 }
 
@@ -340,6 +346,16 @@ mod tests {
         std::fs::write(&p, "existing").unwrap();
         assert!(matches!(write_file_safely(&p, "new", false), Err(Error::FileExists(_))));
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "existing");
+    }
+
+    #[test]
+    fn foreign_temp_file_is_left_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join(format!(".PROMPT.txt.proompt-{}.tmp", std::process::id()));
+        std::fs::write(&stale, "not ours").unwrap();
+        assert!(write_file_safely(&dir.path().join("PROMPT.txt"), "x", false).is_err());
+        assert_eq!(std::fs::read_to_string(&stale).unwrap(), "not ours");
+        assert!(!dir.path().join("PROMPT.txt").exists());
     }
 
     #[test]

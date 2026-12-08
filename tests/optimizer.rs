@@ -165,6 +165,22 @@ fn invalid_refinement_keeps_previous_valid_result() {
 }
 
 #[test]
+fn unusable_review_is_not_retried() {
+    let server = MockServer::start(vec![
+        ok_candidate("Draft prompt."),
+        MockResponse::ok(chat_body("not json at all", None)),
+        ok_candidate("Should not be requested."),
+    ]);
+    let (cfg, p) = setup(&server, "[optimization]\nstrategy = \"refine\"\n[limits]\nmax_iterations = 4");
+    let out = optimizer::run(&p, &cfg, &request(InstructionType::Natural));
+    assert!(out.error.is_none());
+    assert_eq!(server.requests().len(), 2);
+    assert_eq!(out.stop_reason, StopReason::Validated);
+    assert_eq!(out.artifacts[0].content, "Draft prompt.");
+    assert!(out.warnings.iter().any(|w| w.contains("refinement response was unusable")));
+}
+
+#[test]
 fn timeout_during_review_returns_valid_draft() {
     let server =
         MockServer::start(vec![ok_candidate("Draft prompt."), ok_candidate("late").delayed(Duration::from_secs(3))]);

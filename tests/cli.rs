@@ -18,6 +18,14 @@ fn run(home: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&str>) ->
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Windows networking (Winsock) needs SystemRoot even in a cleared environment.
+    if cfg!(windows) {
+        for k in ["SystemRoot", "SYSTEMROOT"] {
+            if let Some(v) = std::env::var_os(k) {
+                cmd.env(k, v);
+            }
+        }
+    }
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -172,6 +180,8 @@ fn generate_json_follows_schema() {
     assert_eq!(v["usage"]["requests"], 1);
     assert_eq!(v["usage"]["total_tokens"]["kind"], "reported");
     assert_eq!(v["stop_reason"], "validated");
+    assert_eq!(v["estimated_prompt_tokens"]["kind"], "estimated");
+    assert!(v["estimated_prompt_tokens"]["value"].as_u64().unwrap() > 0);
     assert!(v["error"].is_null());
     // Diagnostics go to stderr, never stdout.
     assert!(stderr(&o).contains("not enforced"));

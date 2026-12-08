@@ -59,7 +59,7 @@ listed here is always present, and absent values are `null`.
 | `generator_model`         | string \| null             | model name sent to the endpoint                               |
 | `artifacts`               | Artifact[]                 | empty when no valid instruction was produced                  |
 | `validation`              | Validation \| null         | validation of the primary prompt                              |
-| `estimated_prompt_tokens` | TokenCount \| null         | always `estimated`                                            |
+| `estimated_prompt_tokens` | TokenCount \| null         | estimate for the primary prompt; `null` if none was produced  |
 | `controls`                | Controls \| null           | effective optimization controls                               |
 | `reasoning`               | Reasoning \| null          | how the reasoning setting was applied                         |
 | `usage`                   | Usage \| null              | aggregated token usage                                        |

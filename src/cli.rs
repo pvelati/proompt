@@ -12,7 +12,7 @@ use proompt::config::{
 };
 use proompt::error::{Error, Result};
 use proompt::input::{self, InputFormat, MAX_CONTEXT_FILES};
-use proompt::optimizer::{self, Mode, OptimizeRequest};
+use proompt::optimizer::{self, ArtifactRole, Mode, OptimizeRequest};
 use proompt::output::{self, Format, Report};
 use proompt::provider::{display_url, HttpProvider};
 use proompt::tokens::{estimate_tokens, TokenCount};
@@ -273,6 +273,11 @@ fn generate(cli: &Cli, a: &GenArgs, mode: Mode, diag: &Diag) -> Result<u8> {
     report.assumptions = outcome.assumptions;
     report.warnings = outcome.warnings;
     report.artifacts = outcome.artifacts;
+    report.estimated_prompt_tokens = report
+        .artifacts
+        .iter()
+        .find(|a| a.role == ArtifactRole::Primary)
+        .map(|a| TokenCount::estimated(estimate_tokens(&a.content)));
 
     for (i, r) in report.requests.iter().enumerate() {
         diag.info(&format!(

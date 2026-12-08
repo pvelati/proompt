@@ -145,14 +145,20 @@ impl HttpProvider {
         // Installing fails harmlessly when a provider is already installed.
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = Client::builder()
+        let mut builder = Client::builder()
             .timeout(Duration::from_secs(cfg.timeout_secs))
             .connect_timeout(Duration::from_secs(cfg.timeout_secs.min(30)))
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("proompt/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("proompt/", env!("CARGO_PKG_VERSION")));
+        if cfg.base_url.scheme() == "http" {
+            // Plain-HTTP endpoints never use TLS (redirects are disabled), so do
+            // not require an OS trust store; minimal systems may lack one.
+            builder = builder.tls_certs_only(std::iter::empty());
+        }
+        let client = builder
             .build()
-            .map_err(|e| Error::Provider(format!("cannot initialise HTTP client: {e}")))?;
+            .map_err(|e| Error::Provider(format!("cannot initialise HTTP client: {}", cause_chain(&e))))?;
         Ok(Self { client, cfg: cfg.clone() })
     }
 
@@ -161,12 +167,13 @@ impl HttpProvider {
     }
 
     fn map_send_error(&self, e: reqwest::Error) -> Error {
+        let url = display_url(&self.cfg.base_url);
         if e.is_timeout() {
             Error::Timeout(self.cfg.timeout_secs)
         } else if e.is_connect() {
-            Error::Provider(format!("cannot connect to {}", display_url(&self.cfg.base_url)))
+            Error::Provider(format!("cannot connect to {url}: {}", cause_chain(&e.without_url())))
         } else {
-            Error::Provider(format!("request to {} failed", display_url(&self.cfg.base_url)))
+            Error::Provider(format!("request to {url} failed: {}", cause_chain(&e.without_url())))
         }
     }
 
@@ -177,7 +184,7 @@ impl HttpProvider {
             if is_timeout_io(&e) {
                 Error::Timeout(self.cfg.timeout_secs)
             } else {
-                Error::Provider("failed to read response body".into())
+                Error::Provider(format!("failed to read response body: {}", cause_chain(&e)))
             }
         })?;
         if body.len() as u64 > MAX_RESPONSE_BYTES {
@@ -235,6 +242,20 @@ fn is_timeout_io(e: &std::io::Error) -> bool {
 }
 
 /// Short, single-line, printable excerpt of an error body.
+/// Render an error and its sources as one sanitized line.
+fn cause_chain(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut parts = vec![e.to_string()];
+    let mut source = e.source();
+    while let Some(s) = source {
+        let msg = s.to_string();
+        if parts.last() != Some(&msg) {
+            parts.push(msg);
+        }
+        source = s.source();
+    }
+    snippet(parts.join(": ").as_bytes())
+}
+
 fn snippet(body: &[u8]) -> String {
     let text = String::from_utf8_lossy(body);
     let cleaned: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(MAX_ERROR_SNIPPET).collect();

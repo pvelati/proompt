@@ -452,7 +452,7 @@ fn summarize(cfg: &Config, max_output: u32, requests: &[RequestRecord]) -> Usage
         output_tokens: col(|r| r.output_tokens),
         reasoning_tokens: if requests.is_empty() { TokenCount::unavailable() } else { col(|r| r.reasoning_tokens) },
         total_tokens: col(|r| r.total_tokens),
-        budget_used: requests.iter().map(|r| r.budget_charged).sum(),
+        budget_used: requests.iter().map(|r| r.budget_charged).fold(0, u64::saturating_add),
         max_input_tokens: cfg.limits.max_input_tokens,
         max_output_tokens: max_output,
         total_token_budget: cfg.limits.total_token_budget,
@@ -589,6 +589,19 @@ pub fn run(provider: &HttpProvider, cfg: &Config, req: &OptimizeRequest) -> Outc
                 record.valid = Some(false);
                 record.issues = vec![issue.clone()];
                 requests.push(record);
+                // A failed review counts as the single review attempt.
+                if purpose == Purpose::Review {
+                    reviewed = true;
+                    if let Some((_, report)) = &best {
+                        warnings.push(format!(
+                            "refinement response was unusable ({}); keeping the validated result",
+                            issue.message
+                        ));
+                        last_report = Some(report.clone());
+                        stop = StopReason::Validated;
+                        break;
+                    }
+                }
                 step = Step::Correct(vec![issue], None);
             }
         }

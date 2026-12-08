@@ -23,3 +23,5 @@ All notable changes to this project are documented here. The format follows
 - Text, Markdown, and versioned JSON output (schema `"1"`) with stable exit codes.
 - TOML configuration with XDG paths and precedence CLI > env > file > defaults.
 - Nix flake (package, checks, dev shell), `shell.nix`, and GitHub Actions CI.
+- Native CI builds and tests for Linux (x86_64, aarch64), macOS (aarch64), and Windows (x86_64, aarch64).
+- Windows configuration fallback to `%APPDATA%\proompt\config.toml`.

@@ -251,15 +251,23 @@ impl EnvOverrides {
 /// XDG-compatible default configuration path:
 /// `$XDG_CONFIG_HOME/proompt/config.toml`, else `$HOME/.config/proompt/config.toml`.
 pub fn default_config_path(get: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let non_empty = |k: &str| get(k).filter(|v| !v.is_empty());
-    if let Some(xdg) = non_empty("XDG_CONFIG_HOME") {
-        let p = PathBuf::from(xdg);
-        // The XDG spec requires absolute paths; ignore relative values.
-        if p.is_absolute() {
-            return Some(p.join("proompt").join("config.toml"));
+    config_path_for_platform(get, cfg!(windows))
+}
+
+/// `$XDG_CONFIG_HOME/proompt/config.toml`, then (Windows only) `%APPDATA%\proompt\config.toml`,
+/// then `$HOME/.config/proompt/config.toml`. Only absolute directories are accepted.
+fn config_path_for_platform(get: impl Fn(&str) -> Option<String>, windows: bool) -> Option<PathBuf> {
+    let absolute = |k: &str| get(k).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute());
+    let in_dir = |dir: PathBuf| dir.join("proompt").join("config.toml");
+    if let Some(xdg) = absolute("XDG_CONFIG_HOME") {
+        return Some(in_dir(xdg));
+    }
+    if windows {
+        if let Some(appdata) = absolute("APPDATA") {
+            return Some(in_dir(appdata));
         }
     }
-    non_empty("HOME").map(|h| PathBuf::from(h).join(".config").join("proompt").join("config.toml"))
+    absolute("HOME").map(|h| in_dir(h.join(".config")))
 }
 
 /// Determine which configuration file to load.
@@ -562,18 +570,32 @@ mod tests {
 
     #[test]
     fn xdg_path_resolution() {
-        let p = default_config_path(|k| match k {
-            "XDG_CONFIG_HOME" => Some("/xdg".into()),
-            "HOME" => Some("/home/u".into()),
-            _ => None,
-        });
-        assert_eq!(p, Some(PathBuf::from("/xdg/proompt/config.toml")));
-        let p = default_config_path(|k| match k {
-            "XDG_CONFIG_HOME" => Some("relative".into()),
-            "HOME" => Some("/home/u".into()),
-            _ => None,
-        });
-        assert_eq!(p, Some(PathBuf::from("/home/u/.config/proompt/config.toml")));
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let abs = |s: &str| PathBuf::from(root).join(s);
+        let vars = |xdg: &str, appdata: Option<PathBuf>| {
+            let (xdg, home) = (xdg.to_string(), abs("home"));
+            move |k: &str| match k {
+                "XDG_CONFIG_HOME" => Some(xdg.clone()),
+                "APPDATA" => appdata.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                "HOME" => Some(home.to_string_lossy().into_owned()),
+                _ => None,
+            }
+        };
+        let xdg = abs("xdg");
+        assert_eq!(
+            config_path_for_platform(vars(&xdg.to_string_lossy(), None), false),
+            Some(xdg.join("proompt").join("config.toml"))
+        );
+        // Relative XDG_CONFIG_HOME is ignored per the XDG spec.
+        let home_cfg = Some(abs("home").join(".config").join("proompt").join("config.toml"));
+        assert_eq!(config_path_for_platform(vars("relative", None), false), home_cfg);
+        // APPDATA is consulted only on Windows, after XDG_CONFIG_HOME and before HOME.
+        let appdata = abs("appdata");
+        assert_eq!(config_path_for_platform(vars("", Some(appdata.clone())), false), home_cfg);
+        assert_eq!(
+            config_path_for_platform(vars("", Some(appdata.clone())), true),
+            Some(appdata.join("proompt").join("config.toml"))
+        );
         assert_eq!(default_config_path(|_| None), None);
     }
 
