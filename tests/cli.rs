@@ -1135,3 +1135,120 @@ fn bench_with_judge_checks_quality_and_rejects_bad_input() {
     let o = run(h.path(), &["bench", "--dry-run", "--baseline", bad.to_str().unwrap()], &[], None);
     assert_eq!(o.status.code(), Some(4));
 }
+
+fn pair(choice: &str, confidence: f64) -> MockResponse {
+    MockResponse::ok(
+        serde_json::json!({"model": "jev-synthetic", "answers": {"better": {"type": "choice", "choice": choice, "confidence": confidence}}})
+            .to_string(),
+    )
+}
+
+#[test]
+fn compare_reports_consistent_preferences_and_gates_regressions() {
+    let h = home();
+    let a = h.path().join("a.txt");
+    let b = h.path().join("b.txt");
+    std::fs::write(&a, "Summarize the notes in five bullets.\n").unwrap();
+    std::fs::write(&b, "Summarize the notes.\n").unwrap();
+    let (pa, pb) = (a.to_str().unwrap(), b.to_str().unwrap());
+    let case = |answers: Vec<MockResponse>, extra: &[&str]| {
+        let judge = MockServer::start(answers);
+        let env = [("PROOMPT_JUDGE_BASE_URL", judge.base_url.as_str())];
+        let o = run(h.path(), &[&["compare", pa, pb][..], extra].concat(), &env, None);
+        let states: Vec<String> =
+            judge.requests().iter().map(|r| r.json()["state"]["first_instruction"].to_string()).collect();
+        (o, states)
+    };
+
+    // Baseline preferred in both orders: a regression.
+    let (o, states) =
+        case(vec![pair("first", 0.9), pair("second", 0.7)], &["--fail-on-regression", "--format", "json"]);
+    assert_eq!(o.status.code(), Some(6), "{}", stderr(&o));
+    let v = json(&o);
+    assert_eq!(
+        (v["verdict"].as_str(), v["regression"].as_bool(), v["status"].as_str()),
+        (Some("baseline"), Some(true), Some("failed"))
+    );
+    assert_eq!(v["pairwise"]["confidence"], 0.8);
+    assert_eq!(states, ["\"Summarize the notes in five bullets.\"", "\"Summarize the notes.\""]);
+
+    // Order-dependent answer: inconsistent, not a regression.
+    let (o, _) = case(vec![pair("first", 0.6), pair("first", 0.6)], &["--fail-on-regression"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let text = stdout(&o);
+    assert!(text.contains("verdict: inconsistent (the answer depends on the order"), "{text}");
+    assert!(
+        text.contains("baseline shown first: baseline (0.60)")
+            && text.contains("candidate shown first: candidate (0.60)")
+    );
+
+    let (o, _) = case(vec![pair("tie", 0.8), pair("tie", 0.8)], &[]);
+    assert!(stdout(&o).contains("verdict: tie\n"));
+    let (o, _) = case(vec![pair("nope", 0.8)], &[]);
+    assert_eq!(o.status.code(), Some(5));
+}
+
+#[test]
+fn calibrate_reports_agreement_with_labels() {
+    let h = home();
+    let labels = h.path().join("labels.jsonl");
+    std::fs::write(
+        &labels,
+        "{\"id\":\"g\",\"type\":\"natural\",\"prompt\":\"Summarize the notes in five bullets.\",\"label\":\"good\"}\n\
+         {\"type\":\"natural\",\"prompt\":\"Do stuff.\",\"label\":\"bad\"}\n",
+    )
+    .unwrap();
+    let l = labels.to_str().unwrap();
+    let judge = MockServer::start(vec![jev(0.9, 0.0, "natural", 3.0), jev(0.2, 0.9, "natural", 1.0)]);
+    let env = [("PROOMPT_JUDGE_BASE_URL", judge.base_url.as_str())];
+    let o = run(h.path(), &["calibrate", "--labels", l, "--format", "json", "-v"], &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let v = json(&o);
+    assert_eq!(v["metrics"]["accuracy"], 1.0);
+    assert_eq!(v["metrics"]["kappa"], 1.0);
+    assert_eq!(v["metrics"]["auc"], 1.0);
+    assert_eq!(v["samples"][1]["id"], "line-2");
+    assert!(stderr(&o).contains("g: Good quality"));
+
+    let judge = MockServer::start(vec![jev(0.9, 0.0, "natural", 3.0), jev(0.2, 0.9, "natural", 1.0)]);
+    let env = [("PROOMPT_JUDGE_BASE_URL", judge.base_url.as_str())];
+    let o = run(h.path(), &["calibrate", "--labels", l, "--min-quality", "0.5"], &env, None);
+    assert!(stdout(&o).contains("samples: 2 (1 good, 1 bad)"), "{}", stdout(&o));
+    let o = run(h.path(), &["calibrate", "--labels", h.path().join("none").to_str().unwrap()], &[], None);
+    assert_eq!(o.status.code(), Some(4));
+}
+
+#[test]
+fn batch_runs_items_and_reports_each_result() {
+    let h = home();
+    let items = "# synthetic\n\
+        {\"id\":\"ok\",\"args\":[\"validate\",\"--type\",\"user\",\"--input\",\"Summarize the notes.\"]}\n\
+        {\"id\":\"bad\",\"args\":[\"validate\",\"--type\",\"goal\",\"--input\",\"no goal prefix\"]}\n\
+        {\"id\":\"fmt\",\"args\":[\"validate\",\"--format\",\"text\"]}\n\
+        {\"id\":\"nested\",\"args\":[\"batch\"]}\n\
+        {\"id\":\"empty\",\"args\":[]}\n\
+        not json\n";
+    let o = run(h.path(), &["batch"], &[], Some(items));
+    assert_eq!(o.status.code(), Some(6), "exit code of the first failing item: {}", stderr(&o));
+    let lines: Vec<serde_json::Value> = stdout(&o).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 6);
+    assert_eq!(lines[0]["id"], "ok");
+    assert_eq!(lines[0]["exit_code"], 0);
+    assert_eq!(lines[0]["report"]["command"], "validate");
+    assert_eq!(lines[1]["exit_code"], 6);
+    assert_eq!(lines[1]["report"]["validation"]["valid"], false);
+    for (i, want) in [(2, "--format"), (3, "cannot run batch"), (4, "must not be empty"), (5, "invalid batch item")] {
+        assert_eq!(lines[i]["exit_code"], 4);
+        assert!(lines[i]["stderr"].as_str().unwrap().contains(want), "{want}: {}", lines[i]);
+    }
+    assert_eq!(lines[5]["line"], 7);
+
+    let file = h.path().join("items.jsonl");
+    std::fs::write(&file, "{\"id\":\"bad\",\"args\":[\"validate\",\"--type\",\"goal\",\"--input\",\"x\"]}\n").unwrap();
+    let cfg = h.path().join("cfg.toml");
+    std::fs::write(&cfg, "").unwrap();
+    let o = run(h.path(), &["--config", cfg.to_str().unwrap(), "batch", "--input", file.to_str().unwrap()], &[], None);
+    assert_eq!(o.status.code(), Some(6));
+    let o = run(h.path(), &["batch"], &[], Some("# nothing\n"));
+    assert_eq!(o.status.code(), Some(4));
+}

@@ -9,6 +9,7 @@ use serde_json::json;
 
 use proompt::bench::{self, BenchOptions, BenchReport, BenchStatus, Gates};
 use proompt::bundle::{self, BundleRequest};
+use proompt::calibrate::{self, Scored};
 use proompt::config::{
     self, CliOverrides, Config, Depth, EnvOverrides, Objective, Preset, Reasoning, Strategy, Verbosity, ENV_API_KEY,
     ENV_JUDGE_API_KEY,
@@ -17,7 +18,7 @@ use proompt::error::{Error, Result};
 use proompt::hash::content_hash;
 use proompt::history;
 use proompt::input::{self, InputFormat, MAX_CONTEXT_FILES};
-use proompt::judge::{self, Judge, Judgement, DEFAULT_MIN_CONFIDENCE};
+use proompt::judge::{self, Judge, Judgement, Preference, DEFAULT_MIN_CONFIDENCE};
 use proompt::optimizer::{self, ArtifactRole, ContextDoc, Estimate, Mode, OptimizeRequest, Outcome, MAX_CANDIDATES};
 use proompt::output::{self, FileValidation, Format, Report};
 use proompt::provider::{display_url, HttpProvider};
@@ -91,6 +92,46 @@ pub enum Command {
     History(HistoryArgs),
     /// Benchmark the optimizer on a suite of synthetic tasks (scores generated instructions; never runs them)
     Bench(BenchArgs),
+    /// Ask the Jev judge which of two instructions is better (both orders, to expose position bias)
+    Compare(CompareArgs),
+    /// Measure how well judge scores agree with human good/bad labels
+    Calibrate(CalibrateArgs),
+    /// Run several commands from JSON Lines ({"id", "args"}) and print one JSON result per line
+    Batch(BatchArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct CompareArgs {
+    /// Instruction type: natural, system, user, project, goal
+    #[arg(long = "type", value_name = "TYPE", default_value = "natural")]
+    pub kind: InstructionType,
+    /// Baseline instruction file (A)
+    pub baseline: PathBuf,
+    /// Candidate instruction file (B)
+    pub candidate: PathBuf,
+    /// Maximum characters in each prompt (default 499)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..=1_000_000))]
+    pub max_prompt_chars: Option<u64>,
+    /// Exit 6 when the baseline consistently wins, or the candidate is invalid while the baseline is valid
+    #[arg(long)]
+    pub fail_on_regression: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct CalibrateArgs {
+    /// Labels file (JSON Lines: {"id"?, "type", "prompt", "label": "good"|"bad"})
+    #[arg(long, value_name = "FILE")]
+    pub labels: PathBuf,
+    /// Threshold to evaluate, as used by `evaluate --min-quality`
+    #[arg(long, value_name = "Q", default_value_t = 0.7, value_parser = unit_interval)]
+    pub min_quality: f64,
+}
+
+#[derive(Debug, Args)]
+pub struct BatchArgs {
+    /// JSON Lines file with one {"id": "...", "args": ["generate", "--input", "..."]} per line (default: stdin)
+    #[arg(long, value_name = "FILE")]
+    pub input: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -375,6 +416,9 @@ fn command_name(c: &Command) -> &'static str {
         Command::Config { .. } => "config",
         Command::History(_) => "history",
         Command::Bench(_) => "bench",
+        Command::Compare(_) => "compare",
+        Command::Calibrate(_) => "calibrate",
+        Command::Batch(_) => "batch",
     }
 }
 
@@ -403,6 +447,9 @@ pub fn run(cli: Cli) -> u8 {
         Command::Config { action } => config_cmd(&cli, action),
         Command::History(a) => history_cmd(&cli, a),
         Command::Bench(a) => bench_cmd(&cli, a, &diag),
+        Command::Compare(a) => compare_cmd(&cli, a),
+        Command::Calibrate(a) => calibrate_cmd(&cli, a, &diag),
+        Command::Batch(a) => batch_cmd(&cli, a),
     };
     match result {
         Ok(code) => code,
@@ -917,19 +964,182 @@ fn validate(cli: &Cli, a: &ValidateArgs, gate: Option<EvalGate>) -> Result<u8> {
     Ok(report.error.as_ref().map_or(0, |e| e.exit_code))
 }
 
+fn header(command: &str, status: &str) -> serde_json::Value {
+    json!({
+        "schema_version": proompt::JSON_SCHEMA_VERSION,
+        "proompt_version": proompt::VERSION,
+        "command": command,
+        "status": status,
+    })
+}
+
+fn preference_str(p: Option<Preference>) -> &'static str {
+    match p {
+        Some(Preference::A) => "baseline",
+        Some(Preference::B) => "candidate",
+        Some(Preference::Tie) => "tie",
+        None => "inconsistent",
+    }
+}
+
+fn compare_cmd(cli: &Cli, a: &CompareArgs) -> Result<u8> {
+    let cfg = load_config(cli, CliOverrides { max_prompt_chars: to_usize(a.max_prompt_chars), ..Default::default() })?;
+    let judge = Judge::new(&cfg.judge)?;
+    let read = |p: &Path| input::read_text_file(p).map(|t| strip_one_newline(&t).to_string());
+    let (base, cand) = (read(&a.baseline)?, read(&a.candidate)?);
+    let max = cfg.limits.max_prompt_chars;
+    let (vb, vc) = (validate_prompt(&base, a.kind, max), validate_prompt(&cand, a.kind, max));
+    let pair = judge.compare(a.kind, &base, &cand)?;
+    let verdict = preference_str(pair.winner);
+    let regression = (vb.valid && !vc.valid) || pair.winner == Some(Preference::A);
+    let failed = a.fail_on_regression && regression;
+    let text = match cli.format {
+        Format::Json => {
+            let mut v = header("compare", if failed { "failed" } else { "ok" });
+            v["instruction_type"] = json!(a.kind.as_str());
+            v["baseline"] = json!({"path": a.baseline.display().to_string(), "validation": vb});
+            v["candidate"] = json!({"path": a.candidate.display().to_string(), "validation": vc});
+            v["verdict"] = json!(verdict);
+            v["regression"] = json!(regression);
+            v["pairwise"] = json!(pair);
+            output::to_json(&v)?
+        }
+        _ => {
+            let valid = |v: &ValidationReport| if v.valid { "valid" } else { "invalid" };
+            let vote = |v: judge::Vote| format!("{} ({:.2})", preference_str(Some(v.preferred)), v.confidence);
+            format!(
+                "baseline: {} ({})\ncandidate: {} ({})\nbaseline shown first: {}\ncandidate shown first: {}\nverdict: {verdict}{}\n",
+                a.baseline.display(),
+                valid(&vb),
+                a.candidate.display(),
+                valid(&vc),
+                vote(pair.a_first),
+                vote(pair.b_first),
+                if pair.consistent { "" } else { " (the answer depends on the order; review manually)" }
+            )
+        }
+    };
+    print_stdout(&text)?;
+    Ok(if failed { Error::Validation(String::new()).exit_code() } else { 0 })
+}
+
+fn calibrate_cmd(cli: &Cli, a: &CalibrateArgs, diag: &Diag) -> Result<u8> {
+    let cfg = load_config(cli, CliOverrides::default())?;
+    let labels = calibrate::parse_labels(&a.labels.display().to_string(), &input::read_text_file(&a.labels)?)?;
+    let judge = Judge::new(&cfg.judge)?;
+    let mut samples = Vec::with_capacity(labels.len());
+    for l in labels {
+        let j = judge.evaluate(l.kind, &l.prompt, DEFAULT_MIN_CONFIDENCE)?;
+        let id = l.id.unwrap_or_default();
+        diag.info(&format!("{id}: {:?} quality {:.2}", l.label, j.quality));
+        samples.push(Scored { id, label: l.label, quality: j.quality });
+    }
+    let m = calibrate::metrics(&samples, a.min_quality);
+    let text = match cli.format {
+        Format::Json => {
+            let mut v = header("calibrate", "ok");
+            v["labels"] = json!(a.labels.display().to_string());
+            v["judge_model"] = json!(cfg.judge.model);
+            v["metrics"] = json!(m);
+            v["samples"] = json!(samples);
+            output::to_json(&v)?
+        }
+        _ => calibrate::lines(&m).into_iter().map(|l| l + "\n").collect(),
+    };
+    print_stdout(&text)?;
+    Ok(0)
+}
+
+/// Upper bound on batch items.
+const MAX_BATCH_ITEMS: usize = 1000;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchItem {
+    id: String,
+    args: Vec<String>,
+}
+
+fn batch_item(line: &str) -> std::result::Result<BatchItem, String> {
+    let item: BatchItem = serde_json::from_str(line).map_err(|e| format!("invalid batch item: {e}"))?;
+    match item.args.first().map(String::as_str) {
+        None => return Err("args must not be empty".into()),
+        Some("batch") => return Err("batch items cannot run batch".into()),
+        _ => {}
+    }
+    if item.args.iter().any(|a| a == "--format" || a.starts_with("--format=")) {
+        return Err("batch items always use --format json; remove --format".into());
+    }
+    Ok(item)
+}
+
+fn batch_cmd(cli: &Cli, a: &BatchArgs) -> Result<u8> {
+    let text = match &a.input {
+        Some(p) => input::read_text_file(p)?,
+        None => input::read_limited(std::io::stdin().lock(), "standard input")?,
+    };
+    let exe =
+        std::env::current_exe().map_err(|e| Error::Output(format!("cannot locate the proompt executable: {e}")))?;
+    let mut first_failure = 0;
+    let mut count = 0;
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        count += 1;
+        if count > MAX_BATCH_ITEMS {
+            return Err(Error::Input(format!("a batch may contain at most {MAX_BATCH_ITEMS} items")));
+        }
+        let result = match batch_item(line) {
+            Err(msg) => {
+                let code = Error::Input(String::new()).exit_code();
+                json!({"id": null, "line": n + 1, "exit_code": code, "report": null, "stderr": msg})
+            }
+            Ok(item) => {
+                let mut cmd = std::process::Command::new(&exe);
+                if let Some(c) = &cli.config {
+                    cmd.arg("--config").arg(c);
+                }
+                let out = cmd
+                    .args(&item.args)
+                    .args(["--format", "json"])
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .map_err(|e| Error::Output(format!("cannot run {}: {e}", exe.display())))?;
+                let code = out.status.code().map_or(1, |c| u8::try_from(c).unwrap_or(1));
+                let report: Option<serde_json::Value> = serde_json::from_slice(&out.stdout).ok();
+                json!({
+                    "id": item.id,
+                    "line": n + 1,
+                    "exit_code": code,
+                    "report": report,
+                    "stderr": String::from_utf8_lossy(&out.stderr),
+                })
+            }
+        };
+        let code = result["exit_code"].as_u64().and_then(|c| u8::try_from(c).ok()).unwrap_or(1);
+        if first_failure == 0 {
+            first_failure = code;
+        }
+        let line = serde_json::to_string(&result).map_err(|e| Error::Output(format!("cannot serialize JSON: {e}")))?;
+        print_stdout(&(line + "\n"))?;
+    }
+    if count == 0 {
+        return Err(Error::Input("the batch contains no items".into()));
+    }
+    Ok(first_failure)
+}
+
 fn history_cmd(cli: &Cli, a: &HistoryArgs) -> Result<u8> {
     let cfg = load_config(cli, CliOverrides { history_dir: a.history.clone(), ..Default::default() })?;
     let dir = cfg.history_dir.ok_or_else(|| {
         Error::Config(format!("no history directory; use --history DIR, {}, or [history] dir", config::ENV_HISTORY_DIR))
     })?;
     let header = |status: &str| {
-        json!({
-            "schema_version": proompt::JSON_SCHEMA_VERSION,
-            "proompt_version": proompt::VERSION,
-            "command": "history",
-            "status": status,
-            "history_dir": dir.display().to_string(),
-        })
+        let mut v = header("history", status);
+        v["history_dir"] = json!(dir.display().to_string());
+        v
     };
     match &a.action {
         HistoryAction::List { kind, last } => {

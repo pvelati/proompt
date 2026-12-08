@@ -336,6 +336,103 @@ pub fn parse_response(bytes: &[u8], declared: InstructionType, min_confidence: f
     })
 }
 
+/// Which instruction a pairwise comparison prefers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Preference {
+    A,
+    B,
+    Tie,
+}
+
+/// One pairwise answer, mapped back to the caller's A/B labels.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Vote {
+    pub preferred: Preference,
+    pub confidence: f64,
+}
+
+/// A comparison asked in both orders, to expose position bias.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Pairwise {
+    pub model: String,
+    /// A shown first.
+    pub a_first: Vote,
+    /// B shown first.
+    pub b_first: Vote,
+    /// Both orders gave the same answer.
+    pub consistent: bool,
+    /// The agreed preference; `None` when the orders disagree.
+    pub winner: Option<Preference>,
+    /// Mean confidence of the two answers.
+    pub confidence: f64,
+}
+
+const PAIR_OPTIONS: [(&str, &str); 3] = [
+    ("first", "the first instruction is more effective"),
+    ("second", "the second instruction is more effective"),
+    ("tie", "both are equally effective"),
+];
+
+pub fn build_pair_request(model: &str, kind: InstructionType, first: &str, second: &str) -> Value {
+    let criteria: BTreeMap<&str, &str> = PAIR_OPTIONS.into_iter().collect();
+    json!({
+        "model": model,
+        "state": { "instruction_type": kind.as_str(), "first_instruction": first, "second_instruction": second },
+        "questions": {
+            "better": {
+                "type": "choice",
+                "instructions": format!(
+                    "Both texts are {}. Which one would make the receiving AI model do the intended task better: \
+                     clearer, more specific, verifiable, constrained, and without filler?",
+                    type_description(kind)
+                ),
+                "criteria": criteria,
+            }
+        },
+    })
+}
+
+/// Parse a pairwise answer. `a_first` tells which order the request used.
+pub fn parse_pair_response(bytes: &[u8], a_first: bool) -> Result<(String, Vote)> {
+    let raw: RawResponse = serde_json::from_slice(bytes).map_err(|e| malformed(format!("invalid JSON: {e}")))?;
+    let a = answer(&raw.answers, "better", "choice")?;
+    let choice =
+        a.get("choice").and_then(Value::as_str).ok_or_else(|| malformed("answer \"better\" lacks a choice"))?;
+    let preferred = match (choice, a_first) {
+        ("first", true) | ("second", false) => Preference::A,
+        ("second", true) | ("first", false) => Preference::B,
+        ("tie", _) => Preference::Tie,
+        _ => return Err(malformed(format!("answer \"better\" chose unknown option {choice:?}"))),
+    };
+    let confidence = probability(a, "confidence", "better")?;
+    Ok((raw.model.unwrap_or_default(), Vote { preferred, confidence }))
+}
+
+/// Combine the two orders.
+pub fn combine(model: String, a_first: Vote, b_first: Vote) -> Pairwise {
+    let consistent = a_first.preferred == b_first.preferred;
+    Pairwise {
+        model,
+        a_first,
+        b_first,
+        consistent,
+        winner: consistent.then_some(a_first.preferred),
+        confidence: (a_first.confidence + b_first.confidence) / 2.0,
+    }
+}
+
+impl Judge {
+    /// Ask which of two instructions is better, in both orders.
+    pub fn compare(&self, kind: InstructionType, a: &str, b: &str) -> Result<Pairwise> {
+        let bytes = self.http.post_json("systemone", &build_pair_request(&self.model, kind, a, b))?;
+        let (model, a_first) = parse_pair_response(&bytes, true)?;
+        let bytes = self.http.post_json("systemone", &build_pair_request(&self.model, kind, b, a))?;
+        let (_, b_first) = parse_pair_response(&bytes, false)?;
+        Ok(combine(model, a_first, b_first))
+    }
+}
+
 /// One-line summary for logs and text output.
 pub fn summary(j: &Judgement) -> String {
     format!(
@@ -443,5 +540,36 @@ mod tests {
         assert!(check_policy(&cfg("http://judge.example/v1", true, true)).is_err());
         assert!(check_policy(&cfg("https://api.typesafe.ai/v1", true, true)).is_ok());
         assert!(check_policy(&cfg("http://127.0.0.1:9/v1", false, false)).is_ok());
+    }
+
+    #[test]
+    fn pairwise_maps_orders_back_and_detects_position_bias() {
+        let v = build_pair_request("jev", InstructionType::User, "A text", "B text");
+        assert_eq!(v["state"]["first_instruction"], "A text");
+        assert_eq!(v["questions"]["better"]["criteria"].as_object().unwrap().len(), 3);
+        let body = |c: &str| {
+            json!({"model": "jev-1", "answers": {"better": {"type": "choice", "choice": c, "confidence": 0.8}}})
+                .to_string()
+        };
+        let (model, vote) = parse_pair_response(body("first").as_bytes(), true).unwrap();
+        assert_eq!((model.as_str(), vote.preferred), ("jev-1", Preference::A));
+        assert_eq!(parse_pair_response(body("first").as_bytes(), false).unwrap().1.preferred, Preference::B);
+        assert_eq!(parse_pair_response(body("second").as_bytes(), false).unwrap().1.preferred, Preference::A);
+        assert_eq!(parse_pair_response(body("second").as_bytes(), true).unwrap().1.preferred, Preference::B);
+        assert_eq!(parse_pair_response(body("tie").as_bytes(), false).unwrap().1.preferred, Preference::Tie);
+        assert!(parse_pair_response(body("third").as_bytes(), true)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown option"));
+        assert!(parse_pair_response(b"{\"answers\":{\"better\":{\"type\":\"choice\"}}}", true).is_err());
+        assert!(parse_pair_response(b"[]", true).is_err());
+
+        let a = Vote { preferred: Preference::A, confidence: 0.9 };
+        let b = Vote { preferred: Preference::B, confidence: 0.7 };
+        let agreed = combine("m".into(), a, a);
+        assert_eq!((agreed.winner, agreed.consistent), (Some(Preference::A), true));
+        let biased = combine("m".into(), a, b);
+        assert_eq!((biased.winner, biased.consistent), (None, false));
+        assert!((biased.confidence - 0.8).abs() < 1e-9);
     }
 }

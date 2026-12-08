@@ -7,6 +7,7 @@
 
 pub mod bench;
 pub mod bundle;
+pub mod calibrate;
 pub mod config;
 pub mod error;
 pub mod hash;
