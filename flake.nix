@@ -36,6 +36,7 @@
           meta = {
             description = "Prompt generator and optimizer CLI for local Qwen4-35B-A3B";
             mainProgram = "proompt";
+            license = pkgs.lib.licenses.asl20;
           };
         };
     in

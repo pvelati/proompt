@@ -140,6 +140,11 @@ impl HttpProvider {
     /// Build a provider after validating the endpoint policy.
     pub fn new(cfg: &ProviderConfig) -> Result<Self> {
         check_endpoint_policy(cfg)?;
+        Self::without_policy_check(cfg)
+    }
+
+    /// Build the client only. Callers must enforce their own endpoint policy first.
+    pub(crate) fn without_policy_check(cfg: &ProviderConfig) -> Result<Self> {
         // ring is used instead of aws-lc-rs to avoid a C/CMake toolchain. It
         // lacks post-quantum key exchange; see README "Known limitations".
         // Installing fails harmlessly when a provider is already installed.
@@ -214,6 +219,14 @@ impl HttpProvider {
             .body(payload);
         let resp = self.authorize(req).send().map_err(|e| self.map_send_error(e))?;
         parse_chat_response(&self.read_body(resp)?)
+    }
+
+    /// POST a JSON body to `{base_url}/{path}` and return the raw (size-limited) response body.
+    pub(crate) fn post_json(&self, path: &str, body: &impl Serialize) -> Result<Vec<u8>> {
+        let payload = serde_json::to_vec(body).map_err(|e| Error::Provider(format!("cannot encode request: {e}")))?;
+        let req = self.client.post(self.endpoint(path)).header("content-type", "application/json").body(payload);
+        let resp = self.authorize(req).send().map_err(|e| self.map_send_error(e))?;
+        self.read_body(resp)
     }
 
     /// List model identifiers reported by `GET /models`.

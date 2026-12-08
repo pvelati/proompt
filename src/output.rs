@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use crate::config::Controls;
 use crate::error::{Error, Result};
+use crate::judge::{self, Judgement};
 use crate::optimizer::{Artifact, ArtifactRole, ReasoningReport, RequestRecord, StopReason, UsageSummary};
 use crate::tokens::{CountKind, TokenCount};
 use crate::validation::{InstructionType, ValidationReport};
@@ -57,6 +58,8 @@ pub struct FileValidation {
     pub path: String,
     pub validation: ValidationReport,
     pub estimated_prompt_tokens: TokenCount,
+    /// Jev judgement (`evaluate` only).
+    pub judgement: Option<Judgement>,
 }
 
 /// Versioned report for `generate`, `optimize`, and `validate`.
@@ -85,6 +88,8 @@ pub struct Report {
     pub files: Vec<FileValidation>,
     /// History entry directory, when history is enabled.
     pub history_entry: Option<String>,
+    /// Jev judgement of the primary instruction, when requested.
+    pub judgement: Option<Judgement>,
     pub error: Option<ErrorInfo>,
 }
 
@@ -111,6 +116,7 @@ impl Report {
             written_files: Vec::new(),
             files: Vec::new(),
             history_entry: None,
+            judgement: None,
             error: None,
         }
     }
@@ -173,8 +179,31 @@ pub fn render_report(report: &Report, format: Format) -> Result<String> {
     }
 }
 
+/// Human-readable judgement lines.
+pub fn judgement_lines(j: &Judgement) -> Vec<String> {
+    let mut lines = vec![format!("judge: {}", judge::summary(j))];
+    for c in &j.checks {
+        lines.push(format!(
+            "check {}: {} (p={:.2}, confidence {:.2})",
+            c.name,
+            if c.passed { "pass" } else { "FAIL" },
+            c.pass_probability,
+            c.confidence
+        ));
+    }
+    lines.push(format!(
+        "detected type: {} (confidence {:.2})",
+        j.detected_type.instruction_type, j.detected_type.confidence
+    ));
+    lines.extend(j.findings.iter().map(|f| format!("finding: {f}")));
+    if !j.uncertain.is_empty() {
+        lines.push(format!("uncertain (review manually): {}", j.uncertain.join(", ")));
+    }
+    lines
+}
+
 fn render_text(r: &Report) -> String {
-    if r.command == "validate" {
+    if r.command == "validate" || r.command == "evaluate" {
         let mut out = String::new();
         if let Some(v) = &r.validation {
             for l in validation_lines(v) {
@@ -185,9 +214,17 @@ fn render_text(r: &Report) -> String {
         if let Some(t) = &r.estimated_prompt_tokens {
             out.push_str(&format!("tokens: {}\n", count_str(t)));
         }
+        if let Some(j) = &r.judgement {
+            for l in judgement_lines(j) {
+                out.push_str(&format!("{l}\n"));
+            }
+        }
         for f in &r.files {
             out.push_str(&format!("{}: {}\n", f.path, if f.validation.valid { "valid" } else { "INVALID" }));
             for l in validation_lines(&f.validation).iter().skip(1) {
+                out.push_str(&format!("  {l}\n"));
+            }
+            for l in f.judgement.iter().flat_map(judgement_lines) {
                 out.push_str(&format!("  {l}\n"));
             }
         }
@@ -226,8 +263,18 @@ fn render_markdown(r: &Report) -> String {
             for l in validation_lines(&f.validation) {
                 s.push_str(&format!("- {l}\n"));
             }
+            for l in f.judgement.iter().flat_map(judgement_lines) {
+                s.push_str(&format!("- {l}\n"));
+            }
             s.push('\n');
         }
+    }
+    if let Some(j) = &r.judgement {
+        s.push_str("## Judgement\n\n");
+        for l in judgement_lines(j) {
+            s.push_str(&format!("- {l}\n"));
+        }
+        s.push('\n');
     }
     if let Some(u) = &r.usage {
         s.push_str("## Usage\n\n");

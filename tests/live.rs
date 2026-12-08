@@ -66,3 +66,59 @@ fn live_optimize_with_refine_stays_within_limits() {
     assert!(v["validation"]["char_count"].as_u64().unwrap() <= 499);
     assert!(v["usage"]["requests"].as_u64().unwrap() <= 3);
 }
+
+#[test]
+#[ignore = "requires a live endpoint (PROOMPT_LIVE_BASE_URL)"]
+fn live_bundle_writes_all_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out = dir.path().join("handoff");
+    let args = [
+        "bundle",
+        "--input",
+        "Build a small CLI that counts words in UTF-8 text files",
+        "--doc",
+        "REPO.md",
+        "--output",
+        out.to_str().unwrap(),
+        "--format",
+        "json",
+    ];
+    let Some(o) = live(&args) else { return };
+    let v = report(&o);
+    assert_eq!(o.status.code(), Some(0), "{v:#}");
+    for f in ["PROMPT.txt", "GOAL.md", "ARCHITECTURE.md", "REPO.md"] {
+        assert!(out.join(f).is_file(), "{f} missing");
+    }
+}
+
+/// Sends one synthetic prompt to the TypeSafe API. Needs `TYPESAFE_API_KEY`.
+#[test]
+#[ignore = "requires TYPESAFE_API_KEY and network access to api.typesafe.ai"]
+fn live_jev_judge() {
+    if std::env::var("TYPESAFE_API_KEY").is_err() {
+        eprintln!("TYPESAFE_API_KEY is not set; skipping");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = dir.path().join("judge.yaml");
+    std::fs::write(&cfg, "judge:\n  allow_remote: true\n").expect("write config");
+    let o = Command::new(env!("CARGO_BIN_EXE_proompt"))
+        .args([
+            "evaluate",
+            "--config",
+            cfg.to_str().unwrap(),
+            "--type",
+            "goal",
+            "--min-quality",
+            "0",
+            "--format",
+            "json",
+        ])
+        .args(["--input", "/goal Add a --dry-run flag to the synthetic CLI; all existing tests must pass."])
+        .output()
+        .expect("run proompt");
+    let v = report(&o);
+    assert_eq!(o.status.code(), Some(0), "{v:#}");
+    let q = v["judgement"]["quality"].as_f64().expect("quality");
+    assert!((0.0..=1.0).contains(&q));
+}

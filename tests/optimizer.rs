@@ -28,12 +28,12 @@ fn setup_timeout(server: &MockServer, toml: &str, timeout: &str) -> (Config, Htt
 }
 
 fn request(kind: InstructionType) -> OptimizeRequest {
-    OptimizeRequest {
-        mode: Mode::Generate,
+    OptimizeRequest::new(
+        Mode::Generate,
         kind,
-        input: "Write a function that parses synthetic CSV rows and reports invalid lines.".into(),
-        context: vec![],
-    }
+        "Write a function that parses synthetic CSV rows and reports invalid lines.".into(),
+        vec![],
+    )
 }
 
 #[test]

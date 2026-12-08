@@ -26,6 +26,11 @@ pub const ENV_GENERATOR_MODEL: &str = "PROOMPT_GENERATOR_MODEL";
 pub const ENV_API_KEY: &str = "PROOMPT_API_KEY";
 pub const ENV_TIMEOUT_SECS: &str = "PROOMPT_TIMEOUT_SECS";
 pub const ENV_HISTORY_DIR: &str = "PROOMPT_HISTORY_DIR";
+pub const ENV_JUDGE_API_KEY: &str = "TYPESAFE_API_KEY";
+pub const ENV_JUDGE_BASE_URL: &str = "PROOMPT_JUDGE_BASE_URL";
+pub const DEFAULT_JUDGE_BASE_URL: &str = "https://api.typesafe.ai/v1";
+pub const DEFAULT_JUDGE_MODEL: &str = "jev-latest";
+const DEFAULT_JUDGE_TIMEOUT_SECS: u64 = 30;
 
 macro_rules! str_enum {
     ($(#[$m:meta])* $name:ident { $($variant:ident => $s:literal),+ $(,)? }) => {
@@ -149,6 +154,16 @@ pub struct ProviderConfig {
     pub allow_remote: bool,
 }
 
+/// Jev judge (TypeSafe System One API) settings.
+#[derive(Debug, Clone)]
+pub struct JudgeConfig {
+    pub base_url: Url,
+    pub model: String,
+    pub api_key: Option<Secret>,
+    pub timeout_secs: u64,
+    pub allow_remote: bool,
+}
+
 /// Fully resolved and validated configuration.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -158,6 +173,7 @@ pub struct Config {
     pub limits: Limits,
     /// Directory for the file-based run history; `None` disables history.
     pub history_dir: Option<PathBuf>,
+    pub judge: JudgeConfig,
     /// Configuration file that was loaded, if any.
     pub source: Option<PathBuf>,
 }
@@ -177,6 +193,17 @@ struct FileConfig {
     limits: FileLimits,
     #[serde(default)]
     history: FileHistory,
+    #[serde(default)]
+    judge: FileJudge,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileJudge {
+    base_url: Option<String>,
+    model: Option<String>,
+    timeout_secs: Option<u64>,
+    allow_remote: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -241,6 +268,8 @@ pub struct EnvOverrides {
     pub api_key: Option<Secret>,
     pub timeout_secs: Option<String>,
     pub history_dir: Option<PathBuf>,
+    pub judge_api_key: Option<Secret>,
+    pub judge_base_url: Option<String>,
 }
 
 impl EnvOverrides {
@@ -255,6 +284,8 @@ impl EnvOverrides {
             api_key: get(ENV_API_KEY).map(Secret::new),
             timeout_secs: get(ENV_TIMEOUT_SECS),
             history_dir: get(ENV_HISTORY_DIR).map(PathBuf::from),
+            judge_api_key: get(ENV_JUDGE_API_KEY).map(Secret::new),
+            judge_base_url: get(ENV_JUDGE_BASE_URL),
         }
     }
 
@@ -301,17 +332,63 @@ pub fn config_file_path(
     default_config_path(get).map(|p| (p, false))
 }
 
-fn parse_file(text: &str, path: &Path) -> Result<FileConfig> {
-    let value: toml::Table =
-        toml::from_str(text).map_err(|e| Error::Config(format!("{}: {}", path.display(), e.message())))?;
-    let has_key = value.get("provider").and_then(|p| p.as_table()).is_some_and(|t| t.contains_key("api_key"));
-    if has_key {
-        return Err(Error::Config(format!(
-            "{}: API keys must not be stored in configuration files; set {ENV_API_KEY} instead",
-            path.display()
-        )));
+/// Configuration file formats; all share one schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigFormat {
+    Toml,
+    Yaml,
+    Json,
+}
+
+impl ConfigFormat {
+    /// Chosen by extension: `.yaml`/`.yml` and `.json`; anything else is TOML.
+    pub fn from_path(path: &Path) -> Self {
+        match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+            Some("yaml" | "yml") => Self::Yaml,
+            Some("json") => Self::Json,
+            _ => Self::Toml,
+        }
     }
-    toml::from_str(text).map_err(|e| Error::Config(format!("{}: {}", path.display(), e.message())))
+}
+
+fn has_api_key(sections: impl Fn(&str) -> bool) -> bool {
+    ["provider", "judge"].iter().any(|s| sections(s))
+}
+
+fn api_key_error(path: &Path) -> Error {
+    Error::Config(format!(
+        "{}: API keys must not be stored in configuration files; set {ENV_API_KEY} or {ENV_JUDGE_API_KEY} instead",
+        path.display()
+    ))
+}
+
+fn parse_file(text: &str, path: &Path) -> Result<FileConfig> {
+    let err = |msg: String| Error::Config(format!("{}: {msg}", path.display()));
+    match ConfigFormat::from_path(path) {
+        ConfigFormat::Toml => {
+            let value: toml::Table = toml::from_str(text).map_err(|e| err(e.message().to_string()))?;
+            if has_api_key(|s| value.get(s).and_then(|p| p.as_table()).is_some_and(|t| t.contains_key("api_key"))) {
+                return Err(api_key_error(path));
+            }
+            toml::from_str(text).map_err(|e| err(e.message().to_string()))
+        }
+        format => {
+            let value: serde_json::Value = if format == ConfigFormat::Json {
+                serde_json::from_str(text).map_err(|e| err(e.to_string()))?
+            } else if text.trim().is_empty() {
+                serde_json::Value::Object(serde_json::Map::new())
+            } else {
+                serde_saphyr::from_str(text).map_err(|e| err(e.to_string()))?
+            };
+            if !value.is_object() {
+                return Err(err("the configuration must be a mapping of sections".into()));
+            }
+            if has_api_key(|s| value.get(s).and_then(|p| p.as_object()).is_some_and(|t| t.contains_key("api_key"))) {
+                return Err(api_key_error(path));
+            }
+            serde_json::from_value(value).map_err(|e| err(e.to_string()))
+        }
+    }
 }
 
 /// Load the configuration file (if any) and resolve all layers.
@@ -402,6 +479,24 @@ fn resolve(file: FileConfig, source: Option<PathBuf>, env: &EnvOverrides, cli: &
         return Err(Error::Config("history.dir must not be empty".into()));
     }
 
+    let fj = file.judge;
+    let judge_url = env.judge_base_url.clone().or(fj.base_url).unwrap_or_else(|| DEFAULT_JUDGE_BASE_URL.to_string());
+    let judge_model = fj.model.unwrap_or_else(|| DEFAULT_JUDGE_MODEL.to_string());
+    if judge_model.trim().is_empty() {
+        return Err(Error::Config("judge.model must not be empty".into()));
+    }
+    let judge_timeout = fj.timeout_secs.unwrap_or(DEFAULT_JUDGE_TIMEOUT_SECS);
+    if judge_timeout == 0 || judge_timeout > MAX_TIMEOUT_SECS {
+        return Err(Error::Config(format!("judge.timeout_secs must be between 1 and {MAX_TIMEOUT_SECS}")));
+    }
+    let judge = JudgeConfig {
+        base_url: parse_base_url(&judge_url)?,
+        model: judge_model,
+        api_key: env.judge_api_key.clone(),
+        timeout_secs: judge_timeout,
+        allow_remote: fj.allow_remote.unwrap_or(false),
+    };
+
     Ok(Config {
         provider: ProviderConfig {
             base_url,
@@ -415,6 +510,7 @@ fn resolve(file: FileConfig, source: Option<PathBuf>, env: &EnvOverrides, cli: &
         controls,
         limits,
         history_dir,
+        judge,
         source,
     })
 }
@@ -477,6 +573,36 @@ mod tests {
     fn env(pairs: &[(&str, &str)]) -> EnvOverrides {
         let map: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         EnvOverrides::from_lookup(|k| map.get(k).cloned())
+    }
+
+    #[test]
+    fn toml_yaml_and_json_files_share_one_schema() {
+        let toml = "[provider]\nbase_url = \"http://127.0.0.1:9/v1\"\ntimeout_secs = 7\n\n[target]\ncontext_window = 32768\n\n[optimization]\nstrategy = \"refine\"\n\n[limits]\nmax_prompt_chars = 300\n\n[judge]\nallow_remote = true\n";
+        let yaml = "provider:\n  base_url: http://127.0.0.1:9/v1\n  timeout_secs: 7\ntarget:\n  context_window: 32768\noptimization:\n  strategy: refine\nlimits:\n  max_prompt_chars: 300\njudge:\n  allow_remote: true\n";
+        let json = r#"{"provider": {"base_url": "http://127.0.0.1:9/v1", "timeout_secs": 7},
+            "target": {"context_window": 32768}, "optimization": {"strategy": "refine"},
+            "limits": {"max_prompt_chars": 300}, "judge": {"allow_remote": true}}"#;
+        for (name, text) in [("c.toml", toml), ("c.YAML", yaml), ("c.yml", yaml), ("c.json", json)] {
+            let path = PathBuf::from(name);
+            let cfg = resolve(parse_file(text, &path).unwrap(), Some(path), &env(&[]), &CliOverrides::default())
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(cfg.provider.timeout_secs, 7, "{name}");
+            assert_eq!(cfg.target.context_window.value, Some(32768), "{name}");
+            assert_eq!(cfg.controls.strategy, Strategy::Refine, "{name}");
+            assert_eq!(cfg.limits.max_prompt_chars, 300, "{name}");
+            assert!(cfg.judge.allow_remote, "{name}");
+        }
+        assert!(parse_file("", Path::new("empty.yaml")).is_ok());
+        for (name, text) in [
+            ("k.yaml", "judge:\n  api_key: x\n"),
+            ("k.json", r#"{"provider": {"api_key": "x"}}"#),
+            ("u.json", r#"{"provider": {"unknown": 1}}"#),
+            ("u.yaml", "limits:\n  max_prompt_chars: many\n"),
+            ("l.yaml", "- a\n- b\n"),
+            ("b.json", "{"),
+        ] {
+            assert!(matches!(parse_file(text, Path::new(name)), Err(Error::Config(_))), "{name}");
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 # Proompt example configuration.
 # Copy to $XDG_CONFIG_HOME/proompt/config.toml (or ~/.config/proompt/config.toml).
-# Never put API keys in this file. Set PROOMPT_API_KEY in the environment instead.
+# YAML (.yaml/.yml) and JSON (.json) files with the same sections are also accepted.
+# Never put API keys in this file. Set PROOMPT_API_KEY / TYPESAFE_API_KEY in the environment instead.
 
 [provider]
 # OpenAI-compatible endpoint. Defaults to a local Ollama server.
@@ -40,6 +41,16 @@ max_iterations = 2      # 1..=5 LLM requests, including corrections
 # total_token_budget = 20000
 
 [history]
-# Opt-in file-based history of generate/optimize runs. Relative paths are
+# Opt-in file-based history of generate/optimize/bundle runs. Relative paths are
 # resolved against this file's directory. Also: --history DIR, PROOMPT_HISTORY_DIR.
 # dir = "history"
+
+[judge]
+# Optional Jev judge (TypeSafe AI) used by `evaluate` and `--judge`. The
+# instruction text is sent to this endpoint, so a non-loopback endpoint
+# (including the default TypeSafe cloud API) requires allow_remote = true.
+# The key is read only from TYPESAFE_API_KEY. PROOMPT_JUDGE_BASE_URL overrides base_url.
+# base_url = "https://api.typesafe.ai/v1"
+# model = "jev-latest"
+# timeout_secs = 30
+allow_remote = false

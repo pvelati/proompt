@@ -7,17 +7,20 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Parser, Subcommand};
 use serde_json::json;
 
+use proompt::bundle::{self, BundleRequest};
 use proompt::config::{
     self, CliOverrides, Config, Depth, EnvOverrides, Objective, Reasoning, Strategy, Verbosity, ENV_API_KEY,
+    ENV_JUDGE_API_KEY,
 };
 use proompt::error::{Error, Result};
 use proompt::history;
 use proompt::input::{self, InputFormat, MAX_CONTEXT_FILES};
-use proompt::optimizer::{self, ArtifactRole, Mode, OptimizeRequest};
+use proompt::judge::{self, Judge, Judgement, DEFAULT_MIN_CONFIDENCE};
+use proompt::optimizer::{self, ArtifactRole, ContextDoc, Mode, OptimizeRequest, Outcome};
 use proompt::output::{self, FileValidation, Format, Report};
 use proompt::provider::{display_url, HttpProvider};
 use proompt::tokens::{estimate_tokens, TokenCount};
-use proompt::validation::{validate_prompt, InstructionType};
+use proompt::validation::{validate_prompt, InstructionType, ValidationReport};
 
 const AFTER_HELP: &str = "\
 Input:
@@ -28,7 +31,11 @@ Input:
 
 History (opt-in, file-based):
   --history DIR, PROOMPT_HISTORY_DIR, or [history] dir in the config file
-  stores every generate/optimize run under DIR; see `proompt history --help`
+  stores every generate/optimize/bundle run under DIR; see `proompt history --help`
+
+Judge (opt-in, Jev by TypeSafe):
+  `evaluate` and --judge send the instruction to the [judge] endpoint; a remote
+  endpoint requires [judge] allow_remote = true and TYPESAFE_API_KEY
 
 Exit codes:
   0 success           1 internal error      2 usage error
@@ -38,7 +45,7 @@ Exit codes:
 #[derive(Debug, Parser)]
 #[command(name = "proompt", version, about = "Local-first, model-aware AI instruction optimizer", after_help = AFTER_HELP)]
 pub struct Cli {
-    /// Configuration file (default: $XDG_CONFIG_HOME/proompt/config.toml)
+    /// Configuration file: .toml, .yaml/.yml, or .json (default: $XDG_CONFIG_HOME/proompt/config.toml)
     #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
     /// Generator model name used for requests
@@ -63,8 +70,12 @@ pub enum Command {
     Generate(GenArgs),
     /// Optimize an existing instruction
     Optimize(GenArgs),
+    /// Generate an agent hand-off: GOAL.md, ARCHITECTURE.md, extra documents, and a /goal PROMPT.txt
+    Bundle(BundleArgs),
     /// Validate an instruction locally without contacting any endpoint
     Validate(ValidateArgs),
+    /// Validate an instruction and score it with the Jev judge (quality gate for CI)
+    Evaluate(EvaluateArgs),
     /// Show the target model profile and capability provenance
     Models(ModelsArgs),
     /// Inspect or initialise configuration
@@ -108,6 +119,25 @@ pub struct GenArgs {
     /// Instruction type: natural, system, user, project, goal
     #[arg(long = "type", value_name = "TYPE", default_value = "natural")]
     pub kind: InstructionType,
+    #[command(flatten)]
+    pub run: RunArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct BundleArgs {
+    /// Extra document NAME or NAME=PURPOSE (e.g. REPO.md, "EXTRA-STUFF.md=Deployment notes"); repeatable
+    #[arg(long, value_name = "SPEC")]
+    pub doc: Vec<String>,
+    /// Do not generate ARCHITECTURE.md
+    #[arg(long)]
+    pub no_architecture: bool,
+    #[command(flatten)]
+    pub run: RunArgs,
+}
+
+/// Options shared by the commands that call the generator.
+#[derive(Debug, Args)]
+pub struct RunArgs {
     /// Input text, or "-" for standard input
     #[arg(long, value_name = "TEXT")]
     pub input: Option<String>,
@@ -156,6 +186,9 @@ pub struct GenArgs {
     /// Do not record this run even if a history directory is configured
     #[arg(long)]
     pub no_history: bool,
+    /// Score the result with the Jev judge; with --strategy refine, address its findings in one more round
+    #[arg(long)]
+    pub judge: bool,
 }
 
 #[derive(Debug, Args)]
@@ -178,6 +211,31 @@ pub struct ValidateArgs {
     /// Maximum characters in the prompt (default 499)
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..=1_000_000))]
     pub max_prompt_chars: Option<u64>,
+}
+
+#[derive(Debug, Args)]
+pub struct EvaluateArgs {
+    #[command(flatten)]
+    pub check: ValidateArgs,
+    #[command(flatten)]
+    pub gate: EvalGate,
+}
+
+#[derive(Debug, Clone, Copy, Args)]
+pub struct EvalGate {
+    /// Fail (exit 6) when the judge quality (0-1) is below this value
+    #[arg(long, value_name = "Q", default_value_t = 0.7, value_parser = unit_interval)]
+    pub min_quality: f64,
+    /// Answers less confident than this (0-1) are reported as uncertain, for human review
+    #[arg(long, value_name = "C", default_value_t = DEFAULT_MIN_CONFIDENCE, value_parser = unit_interval)]
+    pub min_confidence: f64,
+}
+
+fn unit_interval(s: &str) -> std::result::Result<f64, String> {
+    s.parse::<f64>()
+        .ok()
+        .filter(|v| (0.0..=1.0).contains(v))
+        .ok_or_else(|| format!("'{s}' is not a number between 0 and 1"))
 }
 
 #[derive(Debug, Args)]
@@ -219,7 +277,9 @@ fn command_name(c: &Command) -> &'static str {
     match c {
         Command::Generate(_) => "generate",
         Command::Optimize(_) => "optimize",
+        Command::Bundle(_) => "bundle",
         Command::Validate(_) => "validate",
+        Command::Evaluate(_) => "evaluate",
         Command::Models(_) => "models",
         Command::Config { .. } => "config",
         Command::History(_) => "history",
@@ -244,7 +304,9 @@ pub fn run(cli: Cli) -> u8 {
     let result = match &cli.command {
         Command::Generate(a) => generate(&cli, a, Mode::Generate, &diag),
         Command::Optimize(a) => generate(&cli, a, Mode::Optimize, &diag),
-        Command::Validate(a) => validate(&cli, a),
+        Command::Bundle(a) => bundle_cmd(&cli, a, &diag),
+        Command::Validate(a) => validate(&cli, a, None),
+        Command::Evaluate(a) => validate(&cli, &a.check, Some(a.gate)),
         Command::Models(a) => models(&cli, a, &diag),
         Command::Config { action } => config_cmd(&cli, action),
         Command::History(a) => history_cmd(&cli, a),
@@ -276,46 +338,71 @@ fn read_input(inline: Option<&str>, format: InputFormat) -> Result<(String, Vec<
     input::resolve_input(inline, format, is_term, || input::read_limited(stdin.lock(), "standard input"))
 }
 
-fn generate(cli: &Cli, a: &GenArgs, mode: Mode, diag: &Diag) -> Result<u8> {
-    let cfg = load_config(
+fn run_config(cli: &Cli, r: &RunArgs) -> Result<Config> {
+    load_config(
         cli,
         CliOverrides {
             generator_model: cli.model.clone(),
-            reasoning: a.reasoning,
-            verbosity: a.verbosity,
-            depth: a.depth,
-            objective: a.optimization,
-            strategy: a.strategy,
-            max_prompt_chars: to_usize(a.max_prompt_chars),
-            max_output_tokens: a.max_output_tokens,
-            total_token_budget: a.total_token_budget,
-            max_iterations: a.max_iterations,
-            history_dir: a.history.clone(),
+            reasoning: r.reasoning,
+            verbosity: r.verbosity,
+            depth: r.depth,
+            objective: r.optimization,
+            strategy: r.strategy,
+            max_prompt_chars: to_usize(r.max_prompt_chars),
+            max_output_tokens: r.max_output_tokens,
+            total_token_budget: r.total_token_budget,
+            max_iterations: r.max_iterations,
+            history_dir: r.history.clone(),
         },
-    )?;
-    let history_dir = if a.no_history { None } else { cfg.history_dir.clone() };
-    let (text, mut context) = read_input(a.input.as_deref(), a.input_format)?;
-    if context.len() + a.file.len() > MAX_CONTEXT_FILES {
+    )
+}
+
+fn read_run_input(r: &RunArgs) -> Result<(String, Vec<ContextDoc>)> {
+    let (text, mut context) = read_input(r.input.as_deref(), r.input_format)?;
+    if context.len() + r.file.len() > MAX_CONTEXT_FILES {
         return Err(Error::Input(format!("at most {MAX_CONTEXT_FILES} context documents are allowed")));
     }
-    for f in &a.file {
+    for f in &r.file {
         context.push(input::read_context_file(f)?);
     }
+    Ok((text, context))
+}
+
+struct Prepared {
+    cfg: Config,
+    text: String,
+    context: Vec<ContextDoc>,
+    provider: HttpProvider,
+    judge: Option<Judge>,
+}
+
+/// What the history entry records as the request.
+struct HistoryInput<'a> {
+    input: &'a str,
+    context_names: Vec<String>,
+}
+
+/// Everything that can fail before any request is sent: configuration, input, endpoint policies.
+fn prepare_run(cli: &Cli, r: &RunArgs, diag: &Diag) -> Result<Prepared> {
+    let cfg = run_config(cli, r)?;
+    let (text, context) = read_run_input(r)?;
     let provider = HttpProvider::new(&cfg.provider)?;
+    let judge = if r.judge { Some(Judge::new(&cfg.judge)?) } else { None };
     diag.info(&format!(
-        "endpoint {} | generator model {} | target {} | up to {} request(s)",
+        "endpoint {} | generator model {} | target {} | up to {} request(s) per prompt",
         display_url(&cfg.provider.base_url),
         cfg.provider.generator_model,
         cfg.target.id,
         cfg.limits.max_iterations
     ));
+    if judge.is_some() {
+        diag.info(&format!("judge endpoint {} | model {}", display_url(&cfg.judge.base_url), cfg.judge.model));
+    }
+    Ok(Prepared { cfg, text, context, provider, judge })
+}
 
-    let context_names: Vec<String> = context.iter().map(|c| c.name.clone()).collect();
-    let req = OptimizeRequest { mode, kind: a.kind, input: text, context };
-    let outcome = optimizer::run(&provider, &cfg, &req);
-
-    let mut report = Report::new(if mode == Mode::Generate { "generate" } else { "optimize" });
-    report.instruction_type = Some(a.kind);
+/// Move an outcome into the report and return its error, if any.
+fn fill_report(report: &mut Report, cfg: &Config, outcome: Outcome) -> Option<Error> {
     report.target_model = Some(cfg.target.id.clone());
     report.generator_model = Some(cfg.provider.generator_model.clone());
     report.validation = outcome.validation;
@@ -332,25 +419,39 @@ fn generate(cli: &Cli, a: &GenArgs, mode: Mode, diag: &Diag) -> Result<u8> {
         .iter()
         .find(|a| a.role == ArtifactRole::Primary)
         .map(|a| TokenCount::estimated(estimate_tokens(&a.content)));
+    outcome.error
+}
 
-    for (i, r) in report.requests.iter().enumerate() {
+/// Write artifacts, record history, and print the report.
+fn finish_run(
+    cli: &Cli,
+    r: &RunArgs,
+    cfg: &Config,
+    mut report: Report,
+    mut error: Option<Error>,
+    hist: HistoryInput,
+    diag: &Diag,
+) -> Result<u8> {
+    for (i, rec) in report.requests.iter().enumerate() {
         diag.info(&format!(
             "request {} ({:?}): valid={:?} max_tokens={} budget_charged={}",
             i + 1,
-            r.purpose,
-            r.valid,
-            r.max_tokens,
-            r.budget_charged
+            rec.purpose,
+            rec.valid,
+            rec.max_tokens,
+            rec.budget_charged
         ));
+    }
+    if let Some(j) = &report.judgement {
+        diag.info(&judge::summary(j));
     }
     for w in &report.warnings {
         diag.warn(w);
     }
 
-    let mut error = outcome.error;
     if error.is_none() {
-        if let Some(dir) = &a.output {
-            match output::write_artifacts(dir, &report.artifacts, a.force) {
+        if let Some(dir) = &r.output {
+            match output::write_artifacts(dir, &report.artifacts, r.force) {
                 Ok(paths) => report.written_files = paths.iter().map(|p| p.display().to_string()).collect(),
                 Err(e) => error = Some(e),
             }
@@ -360,8 +461,9 @@ fn generate(cli: &Cli, a: &GenArgs, mode: Mode, diag: &Diag) -> Result<u8> {
     if let Some(e) = &error {
         report.set_error(e);
     }
-    if let Some(dir) = &history_dir {
-        match history::record(dir, &report, &req.input, &context_names) {
+    let history_dir = if r.no_history { None } else { cfg.history_dir.as_ref() };
+    if let Some(dir) = history_dir {
+        match history::record(dir, &report, hist.input, &hist.context_names) {
             Ok(entry) => {
                 diag.info(&format!("recorded history entry {}", entry.display()));
                 report.history_entry = Some(entry.display().to_string());
@@ -387,6 +489,46 @@ fn generate(cli: &Cli, a: &GenArgs, mode: Mode, diag: &Diag) -> Result<u8> {
             Ok(e.exit_code())
         }
     }
+}
+
+fn generate(cli: &Cli, a: &GenArgs, mode: Mode, diag: &Diag) -> Result<u8> {
+    let Prepared { cfg, text, context, provider, judge } = prepare_run(cli, &a.run, diag)?;
+    let context_names: Vec<String> = context.iter().map(|c| c.name.clone()).collect();
+    let req = OptimizeRequest::new(mode, a.kind, text, context);
+    let mut outcome = optimizer::run(&provider, &cfg, &req);
+    let mut judgement = None;
+    if let Some(j) = &judge {
+        (outcome, judgement) = judge::judge_and_refine(&provider, &cfg, &req, outcome, j);
+    }
+
+    let mut report = Report::new(if mode == Mode::Generate { "generate" } else { "optimize" });
+    report.instruction_type = Some(a.kind);
+    let error = fill_report(&mut report, &cfg, outcome);
+    report.judgement = judgement;
+    finish_run(cli, &a.run, &cfg, report, error, HistoryInput { input: &req.input, context_names }, diag)
+}
+
+fn bundle_cmd(cli: &Cli, a: &BundleArgs, diag: &Diag) -> Result<u8> {
+    let extras = a.doc.iter().map(|d| bundle::parse_doc_spec(d)).collect::<Result<Vec<_>>>()?;
+    let docs = bundle::document_plan(extras, !a.no_architecture)?;
+    let Prepared { cfg, text, context, provider, judge } = prepare_run(cli, &a.run, diag)?;
+    let context_names: Vec<String> = context.iter().map(|c| c.name.clone()).collect();
+    let req = BundleRequest { input: text, context, docs };
+    let outcome = bundle::run(&provider, &cfg, &req);
+
+    let mut report = Report::new("bundle");
+    report.instruction_type = Some(InstructionType::Goal);
+    let error = fill_report(&mut report, &cfg, outcome);
+    if let (None, Some(j)) = (&error, &judge) {
+        let prompt = report.artifacts.iter().find(|x| x.role == ArtifactRole::Primary).map(|x| x.content.clone());
+        if let Some(prompt) = prompt {
+            match j.evaluate(InstructionType::Goal, &prompt, DEFAULT_MIN_CONFIDENCE) {
+                Ok(v) => report.judgement = Some(v),
+                Err(e) => report.warnings.push(format!("judge failed: {e}")),
+            }
+        }
+    }
+    finish_run(cli, &a.run, &cfg, report, error, HistoryInput { input: &req.input, context_names }, diag)
 }
 
 /// Strip a single trailing newline added by shells and editors; everything else is validated as supplied.
@@ -415,51 +557,95 @@ fn annotate(file: Option<&str>, v: &proompt::validation::ValidationReport) {
     }
 }
 
-fn validate(cli: &Cli, a: &ValidateArgs) -> Result<u8> {
+fn annotate_judgement(file: Option<&str>, j: &Judgement, below_quality: bool) {
+    let location = file.map_or(String::new(), |f| format!("file={},", gh_escape(f, true)));
+    let level = if below_quality { "error" } else { "warning" };
+    for f in &j.findings {
+        eprintln!("::{level} {location}title={}::{}", gh_escape("proompt judge", true), gh_escape(f, false));
+    }
+    if !j.uncertain.is_empty() {
+        let msg = format!("low-confidence judge answers, review manually: {}", j.uncertain.join(", "));
+        eprintln!("::warning {location}title={}::{}", gh_escape("proompt judge", true), gh_escape(&msg, false));
+    }
+}
+
+struct Assessment {
+    validation: ValidationReport,
+    judgement: Option<Judgement>,
+    tokens: TokenCount,
+    failures: Vec<String>,
+}
+
+/// `validate` (no gate) or `evaluate` (judge with gate).
+fn validate(cli: &Cli, a: &ValidateArgs, gate: Option<EvalGate>) -> Result<u8> {
     let cfg = load_config(cli, CliOverrides { max_prompt_chars: to_usize(a.max_prompt_chars), ..Default::default() })?;
     let max = cfg.limits.max_prompt_chars;
-    let mut report = Report::new("validate");
+    let judge = if gate.is_some() { Some(Judge::new(&cfg.judge)?) } else { None };
+    let mut report = Report::new(if gate.is_some() { "evaluate" } else { "validate" });
     report.instruction_type = Some(a.kind);
     report.target_model = Some(cfg.target.id.clone());
 
-    let (valid, summary) = if a.path.is_empty() {
+    let assess = |text: &str, file: Option<&str>| -> Result<Assessment> {
+        let validation = validate_prompt(text, a.kind, max);
+        let mut failures = Vec::new();
+        if !validation.valid {
+            failures.push(validation.summary());
+        }
+        let judgement = match (&judge, gate) {
+            (Some(j), Some(g)) => Some(j.evaluate(a.kind, text, g.min_confidence)?),
+            _ => None,
+        };
+        let mut below = false;
+        if let (Some(j), Some(g)) = (&judgement, gate) {
+            if j.quality < g.min_quality {
+                below = true;
+                failures.push(format!("judge quality {:.2} is below --min-quality {:.2}", j.quality, g.min_quality));
+            }
+        }
+        if a.github_annotations {
+            annotate(file, &validation);
+            if let Some(j) = &judgement {
+                annotate_judgement(file, j, below);
+            }
+        }
+        Ok(Assessment { validation, judgement, tokens: TokenCount::estimated(estimate_tokens(text)), failures })
+    };
+
+    let failures = if a.path.is_empty() {
         let (text, context) = read_input(a.input.as_deref(), a.input_format)?;
         if !context.is_empty() {
-            return Err(Error::Input("validate does not accept context documents".into()));
+            return Err(Error::Input("validate and evaluate do not accept context documents".into()));
         }
-        let text = strip_one_newline(&text);
-        let v = validate_prompt(text, a.kind, max);
-        if a.github_annotations {
-            annotate(None, &v);
-        }
-        report.estimated_prompt_tokens = Some(TokenCount::estimated(estimate_tokens(text)));
-        let result = (v.valid, v.summary());
-        report.validation = Some(v);
-        result
+        let res = assess(strip_one_newline(&text), None)?;
+        report.validation = Some(res.validation);
+        report.judgement = res.judgement;
+        report.estimated_prompt_tokens = Some(res.tokens);
+        res.failures
     } else {
+        let mut failed = Vec::new();
         for path in &a.path {
             let text = input::read_text_file(path)?;
-            let text = strip_one_newline(&text);
             let display = path.display().to_string();
-            let v = validate_prompt(text, a.kind, max);
-            if a.github_annotations {
-                annotate(Some(&display), &v);
+            let res = assess(strip_one_newline(&text), Some(&display))?;
+            if !res.failures.is_empty() {
+                failed.push(display.clone());
             }
             report.files.push(FileValidation {
                 path: display,
-                validation: v,
-                estimated_prompt_tokens: TokenCount::estimated(estimate_tokens(text)),
+                validation: res.validation,
+                estimated_prompt_tokens: res.tokens,
+                judgement: res.judgement,
             });
         }
-        let invalid: Vec<&str> = report.files.iter().filter(|f| !f.validation.valid).map(|f| f.path.as_str()).collect();
-        (
-            invalid.is_empty(),
-            format!("{} of {} file(s) invalid: {}", invalid.len(), report.files.len(), invalid.join(", ")),
-        )
+        if failed.is_empty() {
+            Vec::new()
+        } else {
+            vec![format!("{} of {} file(s) failed: {}", failed.len(), report.files.len(), failed.join(", "))]
+        }
     };
 
-    if !valid {
-        report.set_error(&Error::Validation(summary));
+    if !failures.is_empty() {
+        report.set_error(&Error::Validation(failures.join("; ")));
     }
     print_stdout(&output::render_report(&report, cli.format)?)?;
     Ok(report.error.as_ref().map_or(0, |e| e.exit_code))
@@ -672,6 +858,7 @@ fn config_cmd(cli: &Cli, action: &ConfigAction) -> Result<u8> {
         ConfigAction::Show => {
             let cfg = load_config(cli, CliOverrides { generator_model: cli.model.clone(), ..Default::default() })?;
             let key = if cfg.provider.api_key.is_some() { "set (redacted)" } else { "not set" };
+            let judge_key = if cfg.judge.api_key.is_some() { "set (redacted)" } else { "not set" };
             let value = json!({
                 "schema_version": proompt::JSON_SCHEMA_VERSION,
                 "proompt_version": proompt::VERSION,
@@ -690,11 +877,18 @@ fn config_cmd(cli: &Cli, action: &ConfigAction) -> Result<u8> {
                 "optimization": cfg.controls,
                 "limits": cfg.limits,
                 "history": { "dir": cfg.history_dir.as_ref().map(|p| p.display().to_string()) },
+                "judge": {
+                    "base_url": cfg.judge.base_url.as_str(),
+                    "model": cfg.judge.model,
+                    "api_key": judge_key,
+                    "timeout_secs": cfg.judge.timeout_secs,
+                    "allow_remote": cfg.judge.allow_remote,
+                },
             });
             let text = match cli.format {
                 Format::Json => output::to_json(&value)?,
                 _ => format!(
-                    "config_file = {}\n\n[provider]\nbase_url = {}\ngenerator_model = {}\napi_key ({ENV_API_KEY}) = {key}\ntimeout_secs = {}\ntemperature = {}\nallow_remote = {}\n\n[target]\nid = {}\nprovider_model = {}\n\n[optimization]\nreasoning = {}\nverbosity = {}\ndepth = {}\nobjective = {}\nstrategy = {}\n\n[limits]\nmax_prompt_chars = {}\nmax_input_tokens = {}\nmax_output_tokens = {}\ntotal_token_budget = {}\nmax_iterations = {}\n\n[history]\ndir = {}\n",
+                    "config_file = {}\n\n[provider]\nbase_url = {}\ngenerator_model = {}\napi_key ({ENV_API_KEY}) = {key}\ntimeout_secs = {}\ntemperature = {}\nallow_remote = {}\n\n[target]\nid = {}\nprovider_model = {}\n\n[optimization]\nreasoning = {}\nverbosity = {}\ndepth = {}\nobjective = {}\nstrategy = {}\n\n[limits]\nmax_prompt_chars = {}\nmax_input_tokens = {}\nmax_output_tokens = {}\ntotal_token_budget = {}\nmax_iterations = {}\n\n[history]\ndir = {}\n\n[judge]\nbase_url = {}\nmodel = {}\napi_key ({ENV_JUDGE_API_KEY}) = {judge_key}\ntimeout_secs = {}\nallow_remote = {}\n",
                     cfg.source.as_ref().map_or("(none, using defaults)".to_string(), |p| p.display().to_string()),
                     cfg.provider.base_url,
                     cfg.provider.generator_model,
@@ -714,6 +908,10 @@ fn config_cmd(cli: &Cli, action: &ConfigAction) -> Result<u8> {
                     cfg.limits.total_token_budget.map_or("unset".into(), |v| v.to_string()),
                     cfg.limits.max_iterations,
                     cfg.history_dir.as_ref().map_or("unset (history disabled)".into(), |p| p.display().to_string()),
+                    cfg.judge.base_url,
+                    cfg.judge.model,
+                    cfg.judge.timeout_secs,
+                    cfg.judge.allow_remote,
                 ),
             };
             print_stdout(&text)?;
@@ -786,13 +984,14 @@ mod tests {
         assert_eq!(cli.model.as_deref(), Some("gen"));
         let Command::Generate(a) = cli.command else { panic!("wrong command") };
         assert_eq!(a.kind, InstructionType::Goal);
-        assert_eq!(a.reasoning, Some(Reasoning::High));
-        assert_eq!(a.verbosity, Some(Verbosity::Minimal));
-        assert_eq!(a.depth, Some(Depth::Deep));
-        assert_eq!(a.optimization, Some(Objective::Tokens));
-        assert_eq!(a.strategy, Some(Strategy::Refine));
-        assert_eq!(a.max_prompt_chars, Some(300));
-        assert_eq!(a.max_iterations, Some(3));
+        let r = a.run;
+        assert_eq!(r.reasoning, Some(Reasoning::High));
+        assert_eq!(r.verbosity, Some(Verbosity::Minimal));
+        assert_eq!(r.depth, Some(Depth::Deep));
+        assert_eq!(r.optimization, Some(Objective::Tokens));
+        assert_eq!(r.strategy, Some(Strategy::Refine));
+        assert_eq!(r.max_prompt_chars, Some(300));
+        assert_eq!(r.max_iterations, Some(3));
     }
 
     #[test]
@@ -801,8 +1000,8 @@ mod tests {
         assert_eq!(cli.format, Format::Text);
         let Command::Optimize(a) = cli.command else { panic!("wrong command") };
         assert_eq!(a.kind, InstructionType::Natural);
-        assert_eq!(a.input_format, InputFormat::Text);
-        assert!(a.reasoning.is_none() && a.max_iterations.is_none());
+        assert_eq!(a.run.input_format, InputFormat::Text);
+        assert!(a.run.reasoning.is_none() && a.run.max_iterations.is_none() && !a.run.judge);
     }
 
     #[test]
@@ -816,6 +1015,9 @@ mod tests {
             &["generate", "--force"],
             &["generate", "--max-prompt-chars", "0"],
             &["--verbose", "--quiet", "models"],
+            &["evaluate", "--min-quality", "1.5"],
+            &["evaluate", "--min-confidence", "-0.1"],
+            &["bundle", "--force"],
             &["deploy"],
         ] {
             assert!(parse(args).is_err(), "accepted {args:?}");

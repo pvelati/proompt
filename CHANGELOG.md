@@ -15,6 +15,19 @@ All notable changes to this project are documented here. The format follows
 - Opt-in, file-based run history (`--history DIR`, `PROOMPT_HISTORY_DIR`, or `[history] dir`), with
   `--no-history` and the `history list|show` command. Reports gain a `history_entry` field.
 - `docs/CI.md` with CI integration examples, and manual-only live endpoint tests (`tests/live.rs`).
+- `bundle` command: generates `GOAL.md`, `ARCHITECTURE.md`, extra documents (`--doc NAME[=PURPOSE]`), and a
+  validated `/goal` `PROMPT.txt` that points to them, sharing one token budget; nothing is written unless
+  every file succeeds.
+- Optional Jev (TypeSafe AI) judge: `evaluate` command with `--min-quality` and `--min-confidence` gates,
+  `--judge` on `generate`/`optimize`/`bundle`, and a judge-driven refinement round with `--strategy refine`.
+  New `[judge]` configuration, `TYPESAFE_API_KEY` and `PROOMPT_JUDGE_BASE_URL`; remote judge endpoints
+  require `allow_remote = true`. Reports gain a `judgement` field.
+- Configuration files may be YAML (`.yaml`/`.yml`) or JSON (`.json`) as well as TOML, with the same schema.
+- Licensed under Apache-2.0.
+
+### Changed
+
+- Minimum supported Rust version is now 1.89 (required by the YAML parser).
 
 ## [0.1.0] - unreleased
 

@@ -17,6 +17,8 @@ pub enum InstructionType {
 }
 
 impl InstructionType {
+    pub const ALL: [InstructionType; 5] = [Self::Natural, Self::System, Self::User, Self::Project, Self::Goal];
+
     pub fn as_str(self) -> &'static str {
         match self {
             InstructionType::Natural => "natural",

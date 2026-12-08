@@ -46,13 +46,13 @@ listed here is always present, and absent values are `null`.
 | `file_exists`        | 8    |
 | `output`             | 8    |
 
-## `generate`, `optimize`, `validate`
+## `generate`, `optimize`, `bundle`, `validate`, `evaluate`
 
 | field                     | type                       | notes                                                         |
 |---------------------------|----------------------------|---------------------------------------------------------------|
 | `schema_version`          | string                     | `"1"`                                                         |
 | `proompt_version`         | string                     | e.g. `"0.1.0"`                                                |
-| `command`                 | string                     | `generate`, `optimize`, `validate`                            |
+| `command`                 | string                     | `generate`, `optimize`, `bundle`, `validate`, `evaluate`      |
 | `status`                  | string                     | `ok` or `error`                                               |
 | `instruction_type`        | string \| null             | `natural`, `system`, `user`, `project`, `goal`                |
 | `target_model`            | string \| null             | target profile id (`qwen4-35b-a3b`)                           |
@@ -70,6 +70,7 @@ listed here is always present, and absent values are `null`.
 | `written_files`           | string[]                   | paths written with `--output`                                 |
 | `files`                   | FileValidation[]           | per-file results of `validate --path` (otherwise empty)       |
 | `history_entry`           | string \| null             | history entry directory, when history is enabled             |
+| `judgement`               | Judgement \| null          | Jev judgement of the primary prompt (`evaluate`, `--judge`)   |
 | `error`                   | Error \| null              | set when `status` is `error`                                  |
 
 **Artifact**: `{ "name": "PROMPT.txt", "role": "primary" | "auxiliary", "content": "..." }`
@@ -102,7 +103,7 @@ In v0.1, `enforced` is always `false`.
 
 ```json
 {
-  "purpose": "generate" | "correct" | "review",
+  "purpose": "generate" | "correct" | "review" | "document",
   "max_tokens": 2048,
   "input_tokens": TokenCount, "output_tokens": TokenCount,
   "reasoning_tokens": TokenCount, "total_tokens": TokenCount,
@@ -118,13 +119,42 @@ In v0.1, `enforced` is always `false`.
 **FileValidation**
 
 ```json
-{ "path": "prompts/a.md", "validation": Validation, "estimated_prompt_tokens": TokenCount }
+{ "path": "prompts/a.md", "validation": Validation, "estimated_prompt_tokens": TokenCount, "judgement": Judgement | null }
 ```
+
+**Judgement** (from the Jev judge; probabilities and confidences are in [0, 1]):
+
+```json
+{
+  "model": "jev-1.14.0",
+  "quality": 0.86,
+  "overall": { "score": 3.2, "levels": 5, "label": "good", "confidence": 0.8 },
+  "detected_type": { "instruction_type": "goal", "confidence": 0.9, "matches_declared": true },
+  "checks": [
+    { "name": "clear", "question": "...", "pass_probability": 0.93, "passed": true, "confidence": 0.93 }
+  ],
+  "findings": ["Completion is not verifiable; add acceptance criteria or a check the model must pass."],
+  "uncertain": ["constrained"],
+  "usage": { "input_tokens": 120, "output_tokens": 0 } | null
+}
+```
+
+`checks` are, in order, `clear`, `specific`, `verifiable`, `constrained`, `self_contained`, `contradictory`,
+and `padding`. For the last two, `pass_probability` is already inverted (the probability that the defect is
+absent). `quality` is the mean `pass_probability`. `overall.label` is one of `unusable`, `poor`, `adequate`,
+`good`, `excellent`. `uncertain` names answers whose confidence is below `--min-confidence`.
+
+**bundle**: `instruction_type` is `goal`; `artifacts` lists `PROMPT.txt` (primary) and then each document
+(auxiliary) in generation order; `requests` covers the document requests (`purpose: "document"`) followed by
+the prompt requests.
+
+**evaluate**: like `validate`, plus `judgement` (single input) or `files[].judgement` (`--path`). `error`
+(exit 6) is set if validation fails or `quality` is below `--min-quality`.
 
 With `--path`, the top-level `validation` and `estimated_prompt_tokens` are `null` and each file is
 reported in `files`; `error.message` lists the invalid files.
 
-`validate` makes no requests. Its `usage`, `reasoning`, and `stop_reason` are `null`, and `requests` is
+`validate` and `evaluate` make no generator requests. Its `usage`, `reasoning`, and `stop_reason` are `null`, and `requests` is
 empty.
 
 ## `models`
@@ -168,8 +198,9 @@ empty.
 ## `config show`
 
 This command writes the effective configuration as an object with `config_file`, `provider`, `target`,
-`optimization`, `limits`, and `history` (`{"dir": string | null}`). The API key is never included; `provider.api_key` is `"set (redacted)"` or
-`"not set"`.
+`optimization`, `limits`, `history` (`{"dir": string | null}`), and `judge` (`base_url`, `model`, `api_key`,
+`timeout_secs`, `allow_remote`). API keys are never included; `provider.api_key` and `judge.api_key` are
+`"set (redacted)"` or `"not set"`.
 
 ## Errors
 

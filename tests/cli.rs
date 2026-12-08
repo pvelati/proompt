@@ -504,3 +504,209 @@ fn history_records_runs_and_lists_them() {
     let o = run(h.path(), &["history", "list"], &[], None);
     assert_eq!(o.status.code(), Some(3), "no history directory configured");
 }
+
+fn doc(text: &str) -> MockResponse {
+    MockResponse::ok(chat_body(text, Some((200, 50, 250))))
+}
+
+/// A Jev `/systemone` response: `good` is the "yes" probability of the positive checks, `bad` of the
+/// inverted ones.
+fn jev(good: f64, bad: f64, kind: &str, score: f64) -> MockResponse {
+    let mut answers = serde_json::Map::new();
+    for n in ["clear", "specific", "verifiable", "constrained", "self_contained"] {
+        answers.insert(n.into(), serde_json::json!({"type": "noul", "noul": good}));
+    }
+    for n in ["contradictory", "padding"] {
+        answers.insert(n.into(), serde_json::json!({"type": "noul", "noul": bad}));
+    }
+    answers.insert("kind".into(), serde_json::json!({"type": "choice", "choice": kind, "confidence": 0.9}));
+    answers.insert("overall".into(), serde_json::json!({"type": "score", "score": score, "confidence": 0.8}));
+    MockResponse::ok(
+        serde_json::json!({"model": "jev-synthetic", "answers": answers, "usage": {"input_tokens": 50, "output_tokens": 0}})
+            .to_string(),
+    )
+}
+
+#[test]
+fn bundle_writes_documents_and_goal_prompt() {
+    let h = home();
+    let out = h.path().join("handoff");
+    let prompt =
+        "/goal Build the synthetic parser. Read GOAL.md (authoritative), ARCHITECTURE.md and EXTRA-STUFF.md first.";
+    let server = MockServer::start(vec![
+        doc("```markdown\n# Goal\n1. Parse synthetic rows.\n```"),
+        doc("<think>plan</think># Architecture\nOne module."),
+        doc(""), // unusable: retried once
+        doc("# Extra\nDeployment notes."),
+        ok_candidate(prompt),
+    ]);
+    let args = [
+        "bundle",
+        "--input",
+        "build a synthetic parser",
+        "--doc",
+        "EXTRA-STUFF.md=Deployment notes",
+        "--output",
+        out.to_str().unwrap(),
+        "--format",
+        "json",
+    ];
+    let o = run(h.path(), &args, &[("PROOMPT_BASE_URL", &server.base_url)], None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let v = json(&o);
+    assert_eq!(v["command"], "bundle");
+    assert_eq!(v["instruction_type"], "goal");
+    let names: Vec<&str> = v["artifacts"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["PROMPT.txt", "GOAL.md", "ARCHITECTURE.md", "EXTRA-STUFF.md"]);
+    assert_eq!(v["usage"]["requests"], 5);
+    assert_eq!(v["requests"][2]["valid"], false);
+    assert_eq!(v["requests"][0]["purpose"], "document");
+    assert_eq!(std::fs::read_to_string(out.join("GOAL.md")).unwrap(), "# Goal\n1. Parse synthetic rows.");
+    assert_eq!(std::fs::read_to_string(out.join("ARCHITECTURE.md")).unwrap(), "# Architecture\nOne module.");
+    assert_eq!(std::fs::read_to_string(out.join("PROMPT.txt")).unwrap(), prompt);
+
+    let reqs = server.requests();
+    let arch_user = reqs[1].json()["messages"][1]["content"].as_str().unwrap().to_string();
+    assert!(arch_user.contains("<document name=\"GOAL.md\">"), "later documents see GOAL.md");
+    let prompt_user = reqs[4].json()["messages"][1]["content"].as_str().unwrap().to_string();
+    assert!(prompt_user.contains("EXTRA-STUFF.md") && prompt_user.contains("Deployment notes."));
+    let prompt_system = reqs[4].json()["messages"][0]["content"].as_str().unwrap().to_string();
+    assert!(prompt_system.contains("goal_document: null"));
+}
+
+#[test]
+fn bundle_failure_writes_nothing() {
+    let h = home();
+    let out = h.path().join("handoff");
+    let server = MockServer::start(vec![doc("# Goal\nX"), doc(" "), doc("")]);
+    let args = ["bundle", "--input", "x", "--output", out.to_str().unwrap()];
+    let o = run(h.path(), &args, &[("PROOMPT_BASE_URL", &server.base_url)], None);
+    assert_eq!(o.status.code(), Some(6), "{}", stderr(&o));
+    assert!(!out.exists() || std::fs::read_dir(&out).unwrap().next().is_none());
+
+    for bad in ["../GOAL.md", "PROMPT.txt", "a.exe"] {
+        let o = run(h.path(), &["bundle", "--input", "x", "--doc", bad], &[], None);
+        assert_eq!(o.status.code(), Some(4), "{bad}");
+    }
+}
+
+#[test]
+fn evaluate_gates_on_judge_quality() {
+    let h = home();
+    let path = h.path().join("PROMPT.txt");
+    std::fs::write(&path, "/goal Ship the synthetic parser; all tests pass.\n").unwrap();
+    let server = MockServer::start(vec![jev(0.9, 0.1, "goal", 3.6), jev(0.3, 0.7, "user", 1.0)]);
+    let env = [("PROOMPT_JUDGE_BASE_URL", server.base_url.as_str()), ("TYPESAFE_API_KEY", SYNTHETIC_KEY)];
+
+    let args = ["evaluate", "--type", "goal", "--path", path.to_str().unwrap(), "--format", "json"];
+    let o = run(h.path(), &args, &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let v = json(&o);
+    assert_eq!(v["command"], "evaluate");
+    let j = &v["files"][0]["judgement"];
+    assert!((j["quality"].as_f64().unwrap() - 0.9).abs() < 1e-9);
+    assert_eq!(j["overall"]["label"], "excellent");
+    assert_eq!(j["detected_type"]["matches_declared"], true);
+
+    let reqs = server.requests();
+    assert!(reqs[0].path.ends_with("/systemone"), "{}", reqs[0].path);
+    assert_eq!(reqs[0].header("authorization"), Some(format!("Bearer {SYNTHETIC_KEY}").as_str()));
+    let body = reqs[0].json();
+    assert_eq!(body["model"], "jev-latest");
+    assert_eq!(body["state"]["instruction"], "/goal Ship the synthetic parser; all tests pass.");
+    assert_eq!(body["questions"]["kind"]["type"], "choice");
+
+    let o = run(h.path(), &["evaluate", "--type", "goal", "--input", "/goal x", "--github-annotations"], &env, None);
+    assert_eq!(o.status.code(), Some(6), "{}", stderr(&o));
+    let err = stderr(&o);
+    assert!(err.contains("::error title=proompt judge::"), "{err}");
+    assert!(stdout(&o).contains("FAIL"));
+    assert!(!stdout(&o).contains(SYNTHETIC_KEY) && !err.contains(SYNTHETIC_KEY));
+}
+
+#[test]
+fn evaluate_refuses_remote_judge_and_rejects_malformed_answers() {
+    let h = home();
+    // Default endpoint is the TypeSafe cloud API: refused without opt-in, before any network access.
+    let o = run(h.path(), &["evaluate", "--input", "x"], &[("TYPESAFE_API_KEY", SYNTHETIC_KEY)], None);
+    assert_eq!(o.status.code(), Some(3));
+    assert!(stderr(&o).contains("judge.allow_remote"), "{}", stderr(&o));
+    let cfg = h.path().join("c.toml");
+    std::fs::write(&cfg, "[judge]\nallow_remote = true\n").unwrap();
+    let o = run(h.path(), &["evaluate", "--config", cfg.to_str().unwrap(), "--input", "x"], &[], None);
+    assert_eq!(o.status.code(), Some(3));
+    assert!(stderr(&o).contains("TYPESAFE_API_KEY is not set"));
+    std::fs::write(&cfg, "[judge]\napi_key = \"k\"\n").unwrap();
+    let o = run(h.path(), &["config", "--config", cfg.to_str().unwrap(), "show"], &[], None);
+    assert_eq!(o.status.code(), Some(3));
+
+    let server = MockServer::start(vec![MockResponse::ok("{\"answers\": {}}")]);
+    let o = run(h.path(), &["evaluate", "--input", "x"], &[("PROOMPT_JUDGE_BASE_URL", &server.base_url)], None);
+    assert_eq!(o.status.code(), Some(5), "{}", stderr(&o));
+}
+
+#[test]
+fn generate_judge_refine_addresses_findings() {
+    let h = home();
+    // Refine: generate + self-review (2 requests), then one judge-driven round (3rd request).
+    let gen = MockServer::start(vec![
+        ok_candidate("Do the task."),
+        ok_candidate("Do the task."),
+        ok_candidate("Parse rows; report invalid line numbers."),
+    ]);
+    let judge = MockServer::start(vec![jev(0.3, 0.2, "natural", 1.0), jev(0.9, 0.1, "natural", 3.0)]);
+    let env = [("PROOMPT_BASE_URL", gen.base_url.as_str()), ("PROOMPT_JUDGE_BASE_URL", judge.base_url.as_str())];
+    let args = [
+        "generate",
+        "--input",
+        "parse rows",
+        "--judge",
+        "--strategy",
+        "refine",
+        "--max-iterations",
+        "3",
+        "--format",
+        "json",
+    ];
+    let o = run(h.path(), &args, &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let v = json(&o);
+    assert_eq!(v["artifacts"][0]["content"], "Parse rows; report invalid line numbers.");
+    assert!(v["judgement"]["quality"].as_f64().unwrap() > 0.8);
+    assert_eq!(v["usage"]["requests"], 3);
+    let second = gen.requests()[2].json()["messages"][1]["content"].as_str().unwrap().to_string();
+    assert!(second.contains("<review_findings>") && second.contains("acceptance criteria"), "{second}");
+
+    // A judge outage never discards the generated prompt.
+    let gen = MockServer::start(vec![ok_candidate("Do the task.")]);
+    let env = [("PROOMPT_BASE_URL", gen.base_url.as_str()), ("PROOMPT_JUDGE_BASE_URL", "http://127.0.0.1:9/v1")];
+    let o = run(h.path(), &["generate", "--input", "x", "--judge"], &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(stderr(&o).contains("judge failed"));
+}
+
+#[test]
+fn yaml_and_json_config_files_with_cli_precedence() {
+    let h = home();
+    let yaml = h.path().join("proompt.yaml");
+    std::fs::write(&yaml, "optimization:\n  verbosity: minimal\nlimits:\n  max_prompt_chars: 120\n").unwrap();
+    let json_cfg = h.path().join("proompt.json");
+    std::fs::write(&json_cfg, r#"{"optimization": {"verbosity": "detailed"}, "limits": {"max_prompt_chars": 90}}"#)
+        .unwrap();
+    for (path, verbosity, chars) in [(&yaml, "minimal", 120), (&json_cfg, "detailed", 90)] {
+        let o = run(h.path(), &["config", "show", "--format", "json", "--config", path.to_str().unwrap()], &[], None);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        let v = json(&o);
+        assert_eq!(v["optimization"]["verbosity"], verbosity);
+        assert_eq!(v["limits"]["max_prompt_chars"], chars);
+    }
+    // Command-line options override the file.
+    let long = "x".repeat(100);
+    let o = run(h.path(), &["validate", "--config", yaml.to_str().unwrap(), "--input", &long], &[], None);
+    assert_eq!(o.status.code(), Some(0));
+    let args = ["validate", "--config", yaml.to_str().unwrap(), "--max-prompt-chars", "50", "--input", &long];
+    assert_eq!(run(h.path(), &args, &[], None).status.code(), Some(6));
+    std::fs::write(&yaml, "provider:\n  api_key: synthetic\n").unwrap();
+    let o = run(h.path(), &["config", "show", "--config", yaml.to_str().unwrap()], &[], None);
+    assert_eq!(o.status.code(), Some(3));
+}

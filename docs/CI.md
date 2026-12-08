@@ -11,6 +11,10 @@ it in two ways:
    example a self-hosted runner with llama.cpp, vLLM, or Ollama). Never put model endpoints or keys in a
    public workflow.
 
+3. **Quality gate with the Jev judge (opt-in, needs a secret).** `proompt evaluate` validates offline and
+   then scores each prompt with Jev (TypeSafe AI). The prompt text is sent to TypeSafe's API, so use it
+   only for prompts you are allowed to share with that service.
+
 Tests against a real LLM endpoint are **manual and local only**. They are not part of this repository's
 GitHub CI (see [Manual live tests](#manual-live-tests)).
 
@@ -65,6 +69,29 @@ jq -r '.files[] | select(.validation.valid | not) | .path' report.json
 exit "$status"
 ```
 
+## Quality gate with `evaluate` (opt-in)
+
+```yaml
+      - name: Judge prompts
+        shell: bash
+        env:
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+        run: |
+          printf 'judge:\n  allow_remote: true\n' > proompt-ci.yaml
+          args=()
+          for f in prompts/*.md; do args+=(--path "$f"); done
+          proompt evaluate --config proompt-ci.yaml --type system --min-quality 0.75 \
+            --github-annotations --format json "${args[@]}" > proompt-eval.json
+```
+
+- Exit `6` when any file fails validation or scores below `--min-quality` (default 0.7); exit `5` if the
+  judge cannot be reached or answers malformed data; exit `3` if the remote judge was not allowed or
+  `TYPESAFE_API_KEY` is missing.
+- Findings become `::error` annotations when the quality gate fails, and `::warning` annotations
+  otherwise. Answers below `--min-confidence` are flagged as uncertain for human review.
+- Do not run it on `pull_request` workflows from forks: secrets are not available there, by design.
+- This repository's own CI never calls Jev or any LLM endpoint.
+
 ## Generation and optimization in CI (self-hosted only)
 
 Use this only on infrastructure you control, with an endpoint on the runner's loopback interface (Proompt
@@ -93,3 +120,9 @@ PROOMPT_LIVE_BASE_URL=http://127.0.0.1:8080/v1 PROOMPT_LIVE_MODEL=qwen4-35b-a3b 
 ```
 
 Without `PROOMPT_LIVE_BASE_URL`, the ignored tests return immediately without checking anything.
+
+The live Jev judge test sends one synthetic prompt to TypeSafe's API and needs your key:
+
+```sh
+TYPESAFE_API_KEY=... cargo test --test live live_jev_judge -- --ignored
+```

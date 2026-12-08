@@ -7,7 +7,7 @@ Ollama, llama.cpp `llama-server`, vLLM, or LM Studio.
 Proompt is written in safe Rust. It has no telemetry and makes no network requests other than the ones you
 configure.
 
-> Status: v0.1 MVP. Private development; not yet released. No license has been selected yet.
+> Status: v0.1 MVP. Private development; not yet released. Licensed under Apache-2.0.
 
 ## MVP capabilities
 
@@ -32,7 +32,12 @@ configure.
 - Token management: limits on input tokens, output tokens per request, and a total budget, plus an
   iteration limit. Every count is labelled `reported` (by the provider), `estimated`, `mixed`, `partial`,
   or `unavailable`.
+- `bundle`: generate a complete agent hand-off from one request: `GOAL.md` (authoritative specification),
+  `ARCHITECTURE.md`, any extra documents (`--doc REPO.md`, `--doc "EXTRA-STUFF.md=Deployment notes"`), and
+  a validated `/goal` `PROMPT.txt` that points the agent to them. See [Bundles](#bundles).
 - `validate`: an offline check of an instruction (length, `/goal` prefix, NUL characters).
+- `evaluate`: `validate` plus a quality score from the optional [Jev judge](#jev-judge-optional), with a
+  `--min-quality` gate for CI. `--judge` on `generate`/`optimize`/`bundle` attaches the same judgement.
 - `models`: shows the built-in Qwen4-35B-A3B profile, including where each capability value came from.
   `--check` asks the endpoint which models it serves.
 - `config show|path|init`: inspect configuration or create a safe initial file.
@@ -59,7 +64,7 @@ nix build            # result/bin/proompt
 nix run . -- --help
 ```
 
-With Cargo (Rust 1.85 or newer):
+With Cargo (Rust 1.89 or newer):
 
 ```sh
 cargo install --path . --locked
@@ -103,9 +108,22 @@ proompt generate --type goal --input "ship the parser" --history .proompt/histor
 proompt history --history .proompt/history list --type goal
 proompt history --history .proompt/history show 20260101T120000Z-0000
 
+# Hand-off bundle: GOAL.md, ARCHITECTURE.md, REPO.md, EXTRA-STUFF.md and PROMPT.txt
+proompt bundle --input "Build a Rust CLI that ..." --doc REPO.md \
+  --doc "EXTRA-STUFF.md=Deployment and operations notes" --output ./handoff
+
+# Quality gate with the Jev judge (needs the [judge] setup below)
+proompt evaluate --type goal --path PROMPT.txt --min-quality 0.75 --github-annotations
+
+# The same options from a YAML or JSON file instead of flags
+proompt generate --config run.yaml --input "..."
+
 proompt models --check
 proompt config show
 ```
+
+Every option can be given three ways: command-line flags (`--strategy refine`), a configuration file in
+TOML, YAML, or JSON (`--config FILE`), and JSON on stdin for the request itself (`--input-format json`).
 
 Input sources: `--input TEXT`, `--input -` (stdin), or stdin when it is not a terminal. Proompt never prompts
 interactively. Context comes only from files you pass explicitly with `--file` (regular UTF-8 files, at most
@@ -136,11 +154,27 @@ before writing anything. Files are written atomically through a temporary file w
 
 Precedence: **CLI arguments > environment variables > configuration file > built-in defaults.**
 
-The configuration file is TOML, located at `$XDG_CONFIG_HOME/proompt/config.toml`. If that is not set,
+The configuration file is TOML, YAML, or JSON, chosen by extension (`.toml`, `.yaml`/`.yml`, `.json`;
+anything else is read as TOML). All three formats use the same sections and keys. The default location is
+`$XDG_CONFIG_HOME/proompt/config.toml`. If that is not set,
 Proompt uses `%APPDATA%\proompt\config.toml` on Windows and `~/.config/proompt/config.toml` elsewhere. You can override the location with `--config PATH` or `PROOMPT_CONFIG`.
 Unknown keys are rejected, and the configuration is validated before any request is sent. See
 [config.example.toml](config.example.toml). `proompt config init` writes that example and never overwrites
-an existing file.
+an existing file. The same settings in YAML and JSON:
+
+```yaml
+provider:
+  base_url: http://127.0.0.1:11434/v1
+optimization:
+  strategy: refine
+limits:
+  max_prompt_chars: 400
+```
+
+```json
+{"provider": {"base_url": "http://127.0.0.1:11434/v1"},
+ "optimization": {"strategy": "refine"}, "limits": {"max_prompt_chars": 400}}
+```
 
 | environment variable       | meaning                                       |
 |----------------------------|-----------------------------------------------|
@@ -150,6 +184,8 @@ an existing file.
 | `PROOMPT_API_KEY`          | optional bearer token (environment only)      |
 | `PROOMPT_TIMEOUT_SECS`     | request timeout in seconds (1 to 3600)        |
 | `PROOMPT_HISTORY_DIR`      | enable the file-based run history in this dir |
+| `TYPESAFE_API_KEY`         | Jev judge API key (environment only)          |
+| `PROOMPT_JUDGE_BASE_URL`   | Jev judge base URL (default TypeSafe cloud)   |
 
 API keys are accepted **only** from the environment. A configuration file that contains `api_key` is
 rejected, and `config show` prints only whether a key is set.
@@ -158,7 +194,7 @@ rejected, and `config show` prints only whether a key is set.
 
 History is opt-in and stored only in files, never in a database or a remote service. Enable it with
 `--history DIR`, `PROOMPT_HISTORY_DIR`, or `[history] dir` (precedence CLI > env > file); `--no-history`
-skips one run. Every `generate`/`optimize` run, including failed ones, creates:
+skips one run. Every `generate`/`optimize`/`bundle` run, including failed ones, creates:
 
 ```text
 DIR/index.jsonl                 one JSON line per run (id, timestamp, command, type, status, validity, preview)
@@ -172,9 +208,67 @@ the input text is. Treat the history directory as sensitive if your inputs are. 
 `0600` and directories with `0700` on Unix. A history write failure is reported as a warning and does not
 change the exit code.
 
+## Bundles
+
+`proompt bundle` turns one request into the files an autonomous coding agent needs, like the
+`GOAL.md` + `ARCHITECTURE.md` + `PROMPT.txt` hand-off this project itself started from:
+
+1. `GOAL.md`: objective, scope, numbered testable requirements, constraints, acceptance criteria, out of
+   scope, deliverables, and assumptions.
+2. `ARCHITECTURE.md` (skip with `--no-architecture`): components, data flow, interfaces, technology choices
+   with rationale, layout, error handling, testing, and risks.
+3. Extra documents, in the order given, with `--doc NAME` or `--doc NAME=PURPOSE` (at most 8 documents in
+   total). `REPO.md`/`REPO.txt`, `TESTING.md`, `SECURITY.md`, `CONTRIBUTING.md`, and `ROADMAP.md` have
+   built-in purposes. Names must be plain `.md` or `.txt` file names; `PROMPT.txt` is reserved.
+4. `PROMPT.txt`: a `/goal` prompt within `--max-prompt-chars` that tells the agent to read the files and
+   treat `GOAL.md` as authoritative. It is validated like any `goal` prompt.
+
+Each document is one request that sees the request, the `--file` context, and every earlier document.
+An unusable response (empty, or an unclosed reasoning block) is retried once. All requests share one
+`--total-token-budget`. Nothing is written unless every file succeeds, and existing files are not
+overwritten without `--force`.
+
+## Jev judge (optional)
+
+[Jev](https://docs.typesafe.ai) by TypeSafe AI is a non-generative decision model: it answers typed
+questions about an input with calibrated probabilities instead of writing text. That makes it a fast,
+cheap judge, not a generator, so Proompt uses it only to **score** instructions:
+
+- Seven atomic yes/no ("noul") checks: `clear`, `specific`, `verifiable`, `constrained`, `self_contained`,
+  and the inverted `contradictory` and `padding`. `quality` is the mean pass probability (0 to 1).
+- A `kind` choice over the five instruction types; a confident mismatch with `--type` is a finding.
+- An `overall` score on five levels, from `unusable` to `excellent`.
+- `findings` lists actionable defects. `uncertain` lists answers below `--min-confidence` (default 0.6),
+  so you can route them to human review.
+
+Uses:
+
+- `proompt evaluate` validates locally and then asks the judge. It exits 6 if validation fails or
+  `quality < --min-quality` (default 0.7). It accepts the same inputs as `validate` (`--input`, `--path`,
+  `--input-format json`, `--github-annotations`). A judge failure exits 5.
+- `--judge` on `generate`/`optimize`/`bundle` adds a `judgement` to the report. With `--strategy refine`,
+  `generate`/`optimize` pass the findings back to the generator for one more round, within the remaining
+  `--max-iterations` and token budget, and keep whichever valid prompt scores higher. A judge failure
+  there is only a warning.
+
+Setup: the default endpoint is TypeSafe's cloud API (`https://api.typesafe.ai/v1`, model `jev-latest`).
+**The instruction text is sent to that service**, so it is refused unless you opt in:
+
+```toml
+[judge]
+allow_remote = true          # required for any non-loopback judge endpoint
+# base_url = "https://api.typesafe.ai/v1"
+# model = "jev-latest"
+# timeout_secs = 30
+```
+
+and `export TYPESAFE_API_KEY=...` (environment only, never in files). A loopback `PROOMPT_JUDGE_BASE_URL`
+needs neither, which the tests use with a mock server.
+
 ## CI integration
 
-`validate` is fully offline and suitable for CI: see [docs/CI.md](docs/CI.md). Tests against a real LLM
+`validate` is fully offline and suitable for CI. `evaluate` adds an opt-in quality gate that needs the
+TypeSafe API key as a CI secret. See [docs/CI.md](docs/CI.md). Tests against a real LLM
 endpoint are manual and local only (`tests/live.rs`, ignored by default).
 
 ## Local endpoint examples
@@ -222,6 +316,8 @@ echo '{"input":"Write a prompt for reviewing a diff","context":[{"name":"rules.m
   at 4 MiB.
 - Secrets are redacted in debug output, error messages, and `config show`. Error snippets from the provider
   are truncated and stripped of control characters.
+- The Jev judge is opt-in: it runs only with `evaluate` or `--judge`, and a remote judge endpoint requires
+  `[judge] allow_remote = true` plus `TYPESAFE_API_KEY`. The same TLS, proxy, redirect, and size rules apply.
 - Context documents are wrapped and marked as untrusted data in the meta-prompt. This reduces, but cannot
   eliminate, the risk of prompt injection.
 - There is no telemetry or analytics, and the code forbids `unsafe` (`#![forbid(unsafe_code)]`).
@@ -246,9 +342,15 @@ See [SECURITY.md](SECURITY.md).
 - TLS uses rustls with the `ring` provider. That rustls version marks `ring` as deprecated, and the `ring`
   provider has no post-quantum key exchange. For the default loopback HTTP endpoint this has no effect.
 - On Windows, written files keep the default ACLs. The `0600` mode applies only on Unix.
+- **The Jev judge has not been tested against the live TypeSafe API.** The request and response shapes
+  follow the public documentation and are tested with a mock. Its rubric and the 0.7 default threshold are
+  starting points, not calibrated for your prompts.
 - One target model profile (Qwen4-35B-A3B) is built in. Other targets are out of scope for v0.1.
-- No license has been selected yet.
 
 ## Development
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Changes are tracked in [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
