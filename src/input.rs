@@ -56,6 +56,14 @@ pub fn read_limited(reader: impl Read, what: &str) -> Result<String> {
 
 /// Read one explicitly selected context file.
 pub fn read_context_file(path: &Path) -> Result<ContextDoc> {
+    let content = read_text_file(path)?;
+    // Only the file name is sent to the provider, never the full path.
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "context".to_string());
+    Ok(ContextDoc { name, content })
+}
+
+/// Read an explicitly selected regular file as bounded UTF-8 text.
+pub fn read_text_file(path: &Path) -> Result<String> {
     let meta = std::fs::metadata(path).map_err(|e| Error::Input(format!("cannot access {}: {e}", path.display())))?;
     if !meta.is_file() {
         return Err(Error::Input(format!("{} is not a regular file", path.display())));
@@ -64,10 +72,7 @@ pub fn read_context_file(path: &Path) -> Result<ContextDoc> {
         return Err(Error::Input(format!("{} exceeds {MAX_INPUT_BYTES} bytes", path.display())));
     }
     let file = std::fs::File::open(path).map_err(|e| Error::Input(format!("cannot open {}: {e}", path.display())))?;
-    let content = read_limited(file, &path.display().to_string())?;
-    // Only the file name is sent to the provider, never the full path.
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "context".to_string());
-    Ok(ContextDoc { name, content })
+    read_limited(file, &path.display().to_string())
 }
 
 /// Resolve the primary input and any context embedded in JSON input.

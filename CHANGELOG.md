@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `validate --path FILE` (repeatable) validates several prompt files in one offline run, reports per-file
+  results in a new `files` array, and exits 6 if any file is invalid.
+- `validate --github-annotations` emits GitHub Actions `::error` annotations on stderr.
+- `validate --input-format json` accepts `{"input": "..."}`.
+- Opt-in, file-based run history (`--history DIR`, `PROOMPT_HISTORY_DIR`, or `[history] dir`), with
+  `--no-history` and the `history list|show` command. Reports gain a `history_entry` field.
+- `docs/CI.md` with CI integration examples, and manual-only live endpoint tests (`tests/live.rs`).
+
 ## [0.1.0] - unreleased
 
 ### Added

@@ -7,6 +7,7 @@
 
 pub mod config;
 pub mod error;
+pub mod history;
 pub mod input;
 pub mod model;
 pub mod optimizer;

@@ -96,6 +96,12 @@ proompt generate --input "..." --reasoning high --verbosity minimal --depth deep
 
 # Offline validation (no network)
 proompt validate --type goal --input "/goal Ship the parser rewrite"
+proompt validate --type system --path prompts/a.md --path prompts/b.md --github-annotations
+
+# Keep a file-based history of every run, then browse it
+proompt generate --type goal --input "ship the parser" --history .proompt/history
+proompt history --history .proompt/history list --type goal
+proompt history --history .proompt/history show 20260101T120000Z-0000
 
 proompt models --check
 proompt config show
@@ -143,9 +149,33 @@ an existing file.
 | `PROOMPT_GENERATOR_MODEL`  | model name sent in requests                   |
 | `PROOMPT_API_KEY`          | optional bearer token (environment only)      |
 | `PROOMPT_TIMEOUT_SECS`     | request timeout in seconds (1 to 3600)        |
+| `PROOMPT_HISTORY_DIR`      | enable the file-based run history in this dir |
 
 API keys are accepted **only** from the environment. A configuration file that contains `api_key` is
 rejected, and `config show` prints only whether a key is set.
+
+## Run history
+
+History is opt-in and stored only in files, never in a database or a remote service. Enable it with
+`--history DIR`, `PROOMPT_HISTORY_DIR`, or `[history] dir` (precedence CLI > env > file); `--no-history`
+skips one run. Every `generate`/`optimize` run, including failed ones, creates:
+
+```text
+DIR/index.jsonl                 one JSON line per run (id, timestamp, command, type, status, validity, preview)
+DIR/<id>/request.json           input, instruction type, controls, models, context file names
+DIR/<id>/report.json            the full JSON report
+DIR/<id>/artifacts/<name>       every generated artifact
+```
+
+Ids look like `20260101T120000Z-0000` (UTC). Context file *contents* are not stored, only their names, but
+the input text is. Treat the history directory as sensitive if your inputs are. Files are created with mode
+`0600` and directories with `0700` on Unix. A history write failure is reported as a warning and does not
+change the exit code.
+
+## CI integration
+
+`validate` is fully offline and suitable for CI: see [docs/CI.md](docs/CI.md). Tests against a real LLM
+endpoint are manual and local only (`tests/live.rs`, ignored by default).
 
 ## Local endpoint examples
 

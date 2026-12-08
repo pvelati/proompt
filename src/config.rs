@@ -25,6 +25,7 @@ pub const ENV_BASE_URL: &str = "PROOMPT_BASE_URL";
 pub const ENV_GENERATOR_MODEL: &str = "PROOMPT_GENERATOR_MODEL";
 pub const ENV_API_KEY: &str = "PROOMPT_API_KEY";
 pub const ENV_TIMEOUT_SECS: &str = "PROOMPT_TIMEOUT_SECS";
+pub const ENV_HISTORY_DIR: &str = "PROOMPT_HISTORY_DIR";
 
 macro_rules! str_enum {
     ($(#[$m:meta])* $name:ident { $($variant:ident => $s:literal),+ $(,)? }) => {
@@ -155,6 +156,8 @@ pub struct Config {
     pub target: ModelProfile,
     pub controls: Controls,
     pub limits: Limits,
+    /// Directory for the file-based run history; `None` disables history.
+    pub history_dir: Option<PathBuf>,
     /// Configuration file that was loaded, if any.
     pub source: Option<PathBuf>,
 }
@@ -172,6 +175,15 @@ struct FileConfig {
     optimization: FileOptimization,
     #[serde(default)]
     limits: FileLimits,
+    #[serde(default)]
+    history: FileHistory,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileHistory {
+    /// Relative paths are resolved against the configuration file's directory.
+    dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -217,6 +229,7 @@ pub struct CliOverrides {
     pub max_output_tokens: Option<u32>,
     pub total_token_budget: Option<u64>,
     pub max_iterations: Option<u32>,
+    pub history_dir: Option<PathBuf>,
 }
 
 /// Values read from environment variables.
@@ -227,6 +240,7 @@ pub struct EnvOverrides {
     pub generator_model: Option<String>,
     pub api_key: Option<Secret>,
     pub timeout_secs: Option<String>,
+    pub history_dir: Option<PathBuf>,
 }
 
 impl EnvOverrides {
@@ -240,6 +254,7 @@ impl EnvOverrides {
             generator_model: get(ENV_GENERATOR_MODEL),
             api_key: get(ENV_API_KEY).map(Secret::new),
             timeout_secs: get(ENV_TIMEOUT_SECS),
+            history_dir: get(ENV_HISTORY_DIR).map(PathBuf::from),
         }
     }
 
@@ -378,6 +393,15 @@ fn resolve(file: FileConfig, source: Option<PathBuf>, env: &EnvOverrides, cli: &
     };
     validate_limits(&limits)?;
 
+    let file_history = file.history.dir.map(|d| match source.as_deref().and_then(Path::parent) {
+        Some(base) if d.is_relative() => base.join(d),
+        _ => d,
+    });
+    let history_dir = cli.history_dir.clone().or_else(|| env.history_dir.clone()).or(file_history);
+    if history_dir.as_ref().is_some_and(|d| d.as_os_str().is_empty()) {
+        return Err(Error::Config("history.dir must not be empty".into()));
+    }
+
     Ok(Config {
         provider: ProviderConfig {
             base_url,
@@ -390,6 +414,7 @@ fn resolve(file: FileConfig, source: Option<PathBuf>, env: &EnvOverrides, cli: &
         target,
         controls,
         limits,
+        history_dir,
         source,
     })
 }
@@ -452,6 +477,23 @@ mod tests {
     fn env(pairs: &[(&str, &str)]) -> EnvOverrides {
         let map: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         EnvOverrides::from_lookup(|k| map.get(k).cloned())
+    }
+
+    #[test]
+    fn history_dir_precedence_and_relative_paths() {
+        let file = FileConfig { history: FileHistory { dir: Some("hist".into()) }, ..Default::default() };
+        let src = Some(PathBuf::from("/cfg/proompt/config.toml"));
+        let cfg = resolve(file, src.clone(), &env(&[]), &CliOverrides::default()).unwrap();
+        assert_eq!(cfg.history_dir, Some(PathBuf::from("/cfg/proompt/hist")));
+
+        let file = FileConfig { history: FileHistory { dir: Some("hist".into()) }, ..Default::default() };
+        let cli = CliOverrides { history_dir: Some("cli".into()), ..Default::default() };
+        let cfg = resolve(file, src, &env(&[(ENV_HISTORY_DIR, "envdir")]), &cli).unwrap();
+        assert_eq!(cfg.history_dir, Some(PathBuf::from("cli")));
+
+        let cfg = resolve_str("", &env(&[(ENV_HISTORY_DIR, "envdir")]), &CliOverrides::default()).unwrap();
+        assert_eq!(cfg.history_dir, Some(PathBuf::from("envdir")));
+        assert!(resolve_str("", &env(&[]), &CliOverrides::default()).unwrap().history_dir.is_none());
     }
 
     #[test]

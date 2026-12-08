@@ -414,3 +414,93 @@ fn config_init_creates_once_and_never_overwrites() {
     let o = run(h.path(), &["config", "path"], &[], None);
     assert!(stdout(&o).contains("config.toml"));
 }
+
+#[test]
+fn validate_multiple_files_for_ci() {
+    let h = home();
+    let good = h.path().join("good.txt");
+    let bad = h.path().join("bad,1.txt");
+    std::fs::write(&good, "/goal Ship the synthetic parser\n").unwrap();
+    std::fs::write(&bad, "Ship it\n").unwrap();
+    let (g, b) = (good.to_str().unwrap(), bad.to_str().unwrap());
+
+    let o = run(h.path(), &["validate", "--type", "goal", "--path", g], &[], None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(stdout(&o).contains(&format!("{g}: valid")));
+
+    let args = ["validate", "--type", "goal", "--path", g, "--path", b, "--format", "json", "--github-annotations"];
+    let o = run(h.path(), &args, &[], None);
+    assert_eq!(o.status.code(), Some(6));
+    let v = json(&o);
+    assert_eq!(v["files"].as_array().unwrap().len(), 2);
+    assert_eq!(v["files"][0]["validation"]["valid"], true);
+    assert_eq!(v["files"][1]["validation"]["valid"], false);
+    assert!(v["error"]["message"].as_str().unwrap().contains("1 of 2"));
+    let err = stderr(&o);
+    assert!(err.contains("::error file="), "{err}");
+    assert!(err.contains("bad%2C1.txt"), "property values are escaped: {err}");
+    assert!(err.contains("missing_goal_prefix"));
+
+    let o = run(h.path(), &["validate", "--path", h.path().to_str().unwrap()], &[], None);
+    assert_eq!(o.status.code(), Some(4), "directories are rejected");
+    let o = run(h.path(), &["validate", "--path", g, "--input", "x"], &[], None);
+    assert_eq!(o.status.code(), Some(2));
+}
+
+#[test]
+fn validate_accepts_json_input() {
+    let h = home();
+    let o =
+        run(h.path(), &["validate", "--input-format", "json", "--format", "json"], &[], Some(r#"{"input": "Do it."}"#));
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(json(&o)["validation"]["char_count"], 6);
+    let doc = r#"{"input": "Do it.", "context": [{"name": "a.md", "content": "x"}]}"#;
+    let o = run(h.path(), &["validate", "--input-format", "json"], &[], Some(doc));
+    assert_eq!(o.status.code(), Some(4));
+}
+
+#[test]
+fn history_records_runs_and_lists_them() {
+    let h = home();
+    let hist = h.path().join("history");
+    let hist_s = hist.to_str().unwrap();
+    let ctx = h.path().join("notes.md");
+    std::fs::write(&ctx, "synthetic notes").unwrap();
+    let server = MockServer::start(vec![ok_candidate("/goal Ship the synthetic parser"), MockResponse::ok("garbage")]);
+    let env = [("PROOMPT_BASE_URL", server.base_url.as_str()), ("PROOMPT_HISTORY_DIR", hist_s)];
+
+    let args = ["generate", "--type", "goal", "--input", "ship", "--file", ctx.to_str().unwrap(), "--format", "json"];
+    let o = run(h.path(), &args, &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let entry = json(&o)["history_entry"].as_str().unwrap().to_string();
+    let entry = Path::new(&entry);
+    assert_eq!(std::fs::read_to_string(entry.join("artifacts/PROMPT.txt")).unwrap(), "/goal Ship the synthetic parser");
+    let request = std::fs::read_to_string(entry.join("request.json")).unwrap();
+    assert!(request.contains("notes.md") && !request.contains("synthetic notes"), "context content is not stored");
+
+    // Failed runs are recorded too; --no-history skips recording.
+    let o = run(h.path(), &["generate", "--input", "again"], &env, None);
+    assert_eq!(o.status.code(), Some(5));
+    let o = run(h.path(), &["generate", "--input", "skip", "--no-history"], &env, None);
+    assert_eq!(o.status.code(), Some(5));
+
+    let o = run(h.path(), &["history", "list", "--format", "json"], &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let v = json(&o);
+    let entries = v["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["status"], "ok");
+    assert_eq!(entries[1]["status"], "error");
+    assert_eq!(entries[1]["error_code"], "malformed_response");
+
+    let o = run(h.path(), &["history", "--history", hist_s, "list", "--type", "goal"], &[], None);
+    assert_eq!(stdout(&o).lines().count(), 1);
+    let id = entries[0]["id"].as_str().unwrap();
+    let o = run(h.path(), &["history", "show", id], &env, None);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(stdout(&o).contains("/goal Ship the synthetic parser"));
+    let o = run(h.path(), &["history", "show", "../etc"], &env, None);
+    assert_eq!(o.status.code(), Some(4));
+    let o = run(h.path(), &["history", "list"], &[], None);
+    assert_eq!(o.status.code(), Some(3), "no history directory configured");
+}

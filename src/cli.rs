@@ -11,9 +11,10 @@ use proompt::config::{
     self, CliOverrides, Config, Depth, EnvOverrides, Objective, Reasoning, Strategy, Verbosity, ENV_API_KEY,
 };
 use proompt::error::{Error, Result};
+use proompt::history;
 use proompt::input::{self, InputFormat, MAX_CONTEXT_FILES};
 use proompt::optimizer::{self, ArtifactRole, Mode, OptimizeRequest};
-use proompt::output::{self, Format, Report};
+use proompt::output::{self, FileValidation, Format, Report};
 use proompt::provider::{display_url, HttpProvider};
 use proompt::tokens::{estimate_tokens, TokenCount};
 use proompt::validation::{validate_prompt, InstructionType};
@@ -24,6 +25,10 @@ Input:
   --input -         read the input from standard input
   (omitted)         read standard input when it is not a terminal
   --file PATH       add an explicitly selected context document (repeatable)
+
+History (opt-in, file-based):
+  --history DIR, PROOMPT_HISTORY_DIR, or [history] dir in the config file
+  stores every generate/optimize run under DIR; see `proompt history --help`
 
 Exit codes:
   0 success           1 internal error      2 usage error
@@ -66,6 +71,35 @@ pub enum Command {
     Config {
         #[command(subcommand)]
         action: ConfigAction,
+    },
+    /// List or show runs stored in the file-based history
+    History(HistoryArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct HistoryArgs {
+    /// History directory (overrides PROOMPT_HISTORY_DIR and [history] dir)
+    #[arg(long, value_name = "DIR")]
+    pub history: Option<PathBuf>,
+    #[command(subcommand)]
+    pub action: HistoryAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum HistoryAction {
+    /// List stored runs, oldest first
+    List {
+        /// Only runs of this instruction type
+        #[arg(long = "type", value_name = "TYPE")]
+        kind: Option<InstructionType>,
+        /// Show only the most recent N runs
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+        last: Option<u64>,
+    },
+    /// Show the stored request and report of one run
+    Show {
+        /// Entry id as printed by `history list`
+        id: String,
     },
 }
 
@@ -116,6 +150,12 @@ pub struct GenArgs {
     /// Maximum LLM requests including corrections (1-5, default 2)
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=5))]
     pub max_iterations: Option<u32>,
+    /// Record this run in the history directory DIR
+    #[arg(long, value_name = "DIR", conflicts_with = "no_history")]
+    pub history: Option<PathBuf>,
+    /// Do not record this run even if a history directory is configured
+    #[arg(long)]
+    pub no_history: bool,
 }
 
 #[derive(Debug, Args)]
@@ -124,8 +164,17 @@ pub struct ValidateArgs {
     #[arg(long = "type", value_name = "TYPE", default_value = "natural")]
     pub kind: InstructionType,
     /// Prompt text, or "-" for standard input
-    #[arg(long, value_name = "TEXT")]
+    #[arg(long, value_name = "TEXT", conflicts_with = "path")]
     pub input: Option<String>,
+    /// Input format: text, or json ({"input": "..."})
+    #[arg(long, value_name = "FORMAT", default_value = "text", conflicts_with = "path")]
+    pub input_format: InputFormat,
+    /// Prompt file to validate; repeatable. Exit code 6 if any file is invalid
+    #[arg(long, value_name = "FILE")]
+    pub path: Vec<PathBuf>,
+    /// Also emit GitHub Actions error annotations on stderr for invalid prompts
+    #[arg(long)]
+    pub github_annotations: bool,
     /// Maximum characters in the prompt (default 499)
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..=1_000_000))]
     pub max_prompt_chars: Option<u64>,
@@ -173,6 +222,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Validate(_) => "validate",
         Command::Models(_) => "models",
         Command::Config { .. } => "config",
+        Command::History(_) => "history",
     }
 }
 
@@ -197,6 +247,7 @@ pub fn run(cli: Cli) -> u8 {
         Command::Validate(a) => validate(&cli, a),
         Command::Models(a) => models(&cli, a, &diag),
         Command::Config { action } => config_cmd(&cli, action),
+        Command::History(a) => history_cmd(&cli, a),
     };
     match result {
         Ok(code) => code,
@@ -239,8 +290,10 @@ fn generate(cli: &Cli, a: &GenArgs, mode: Mode, diag: &Diag) -> Result<u8> {
             max_output_tokens: a.max_output_tokens,
             total_token_budget: a.total_token_budget,
             max_iterations: a.max_iterations,
+            history_dir: a.history.clone(),
         },
     )?;
+    let history_dir = if a.no_history { None } else { cfg.history_dir.clone() };
     let (text, mut context) = read_input(a.input.as_deref(), a.input_format)?;
     if context.len() + a.file.len() > MAX_CONTEXT_FILES {
         return Err(Error::Input(format!("at most {MAX_CONTEXT_FILES} context documents are allowed")));
@@ -257,6 +310,7 @@ fn generate(cli: &Cli, a: &GenArgs, mode: Mode, diag: &Diag) -> Result<u8> {
         cfg.limits.max_iterations
     ));
 
+    let context_names: Vec<String> = context.iter().map(|c| c.name.clone()).collect();
     let req = OptimizeRequest { mode, kind: a.kind, input: text, context };
     let outcome = optimizer::run(&provider, &cfg, &req);
 
@@ -303,13 +357,29 @@ fn generate(cli: &Cli, a: &GenArgs, mode: Mode, diag: &Diag) -> Result<u8> {
         }
     }
 
+    if let Some(e) = &error {
+        report.set_error(e);
+    }
+    if let Some(dir) = &history_dir {
+        match history::record(dir, &report, &req.input, &context_names) {
+            Ok(entry) => {
+                diag.info(&format!("recorded history entry {}", entry.display()));
+                report.history_entry = Some(entry.display().to_string());
+            }
+            Err(e) => {
+                let msg = format!("run not recorded in history: {e}");
+                diag.warn(&msg);
+                report.warnings.push(msg);
+            }
+        }
+    }
+
     match error {
         None => {
             print_stdout(&output::render_report(&report, cli.format)?)?;
             Ok(0)
         }
         Some(e) => {
-            report.set_error(&e);
             if cli.format == Format::Json {
                 print_stdout(&output::to_json(&report)?)?;
             }
@@ -319,29 +389,170 @@ fn generate(cli: &Cli, a: &GenArgs, mode: Mode, diag: &Diag) -> Result<u8> {
     }
 }
 
+/// Strip a single trailing newline added by shells and editors; everything else is validated as supplied.
+fn strip_one_newline(text: &str) -> &str {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    text.strip_suffix('\r').unwrap_or(text)
+}
+
+/// Escape a GitHub Actions workflow-command value (`property` also escapes `:` and `,`).
+fn gh_escape(s: &str, property: bool) -> String {
+    let mut out = s.replace('%', "%25").replace('\r', "%0D").replace('\n', "%0A");
+    if property {
+        out = out.replace(':', "%3A").replace(',', "%2C");
+    }
+    out
+}
+
+fn annotate(file: Option<&str>, v: &proompt::validation::ValidationReport) {
+    let location = file.map_or(String::new(), |f| format!("file={},", gh_escape(f, true)));
+    for i in &v.issues {
+        eprintln!(
+            "::error {location}title={}::{}",
+            gh_escape(&format!("proompt {}", i.code), true),
+            gh_escape(&i.message, false)
+        );
+    }
+}
+
 fn validate(cli: &Cli, a: &ValidateArgs) -> Result<u8> {
     let cfg = load_config(cli, CliOverrides { max_prompt_chars: to_usize(a.max_prompt_chars), ..Default::default() })?;
-    let (text, _) = read_input(a.input.as_deref(), InputFormat::Text)?;
-    // Validate exactly what was supplied, except a single trailing newline
-    // added by shells and editors.
-    let text = text.strip_suffix('\n').unwrap_or(&text);
-    let text = text.strip_suffix('\r').unwrap_or(text);
-    let v = validate_prompt(text, a.kind, cfg.limits.max_prompt_chars);
+    let max = cfg.limits.max_prompt_chars;
     let mut report = Report::new("validate");
     report.instruction_type = Some(a.kind);
     report.target_model = Some(cfg.target.id.clone());
-    report.estimated_prompt_tokens = Some(TokenCount::estimated(estimate_tokens(text)));
-    let valid = v.valid;
-    let summary = v.summary();
-    report.validation = Some(v);
-    if valid {
-        print_stdout(&output::render_report(&report, cli.format)?)?;
-        return Ok(0);
+
+    let (valid, summary) = if a.path.is_empty() {
+        let (text, context) = read_input(a.input.as_deref(), a.input_format)?;
+        if !context.is_empty() {
+            return Err(Error::Input("validate does not accept context documents".into()));
+        }
+        let text = strip_one_newline(&text);
+        let v = validate_prompt(text, a.kind, max);
+        if a.github_annotations {
+            annotate(None, &v);
+        }
+        report.estimated_prompt_tokens = Some(TokenCount::estimated(estimate_tokens(text)));
+        let result = (v.valid, v.summary());
+        report.validation = Some(v);
+        result
+    } else {
+        for path in &a.path {
+            let text = input::read_text_file(path)?;
+            let text = strip_one_newline(&text);
+            let display = path.display().to_string();
+            let v = validate_prompt(text, a.kind, max);
+            if a.github_annotations {
+                annotate(Some(&display), &v);
+            }
+            report.files.push(FileValidation {
+                path: display,
+                validation: v,
+                estimated_prompt_tokens: TokenCount::estimated(estimate_tokens(text)),
+            });
+        }
+        let invalid: Vec<&str> = report.files.iter().filter(|f| !f.validation.valid).map(|f| f.path.as_str()).collect();
+        (
+            invalid.is_empty(),
+            format!("{} of {} file(s) invalid: {}", invalid.len(), report.files.len(), invalid.join(", ")),
+        )
+    };
+
+    if !valid {
+        report.set_error(&Error::Validation(summary));
     }
-    let e = Error::Validation(summary);
-    report.set_error(&e);
     print_stdout(&output::render_report(&report, cli.format)?)?;
-    Ok(e.exit_code())
+    Ok(report.error.as_ref().map_or(0, |e| e.exit_code))
+}
+
+fn history_cmd(cli: &Cli, a: &HistoryArgs) -> Result<u8> {
+    let cfg = load_config(cli, CliOverrides { history_dir: a.history.clone(), ..Default::default() })?;
+    let dir = cfg.history_dir.ok_or_else(|| {
+        Error::Config(format!("no history directory; use --history DIR, {}, or [history] dir", config::ENV_HISTORY_DIR))
+    })?;
+    let header = |status: &str| {
+        json!({
+            "schema_version": proompt::JSON_SCHEMA_VERSION,
+            "proompt_version": proompt::VERSION,
+            "command": "history",
+            "status": status,
+            "history_dir": dir.display().to_string(),
+        })
+    };
+    match &a.action {
+        HistoryAction::List { kind, last } => {
+            let listing = history::list(&dir)?;
+            let mut entries: Vec<_> = listing
+                .entries
+                .into_iter()
+                .filter(|e| kind.is_none_or(|k| e.instruction_type.as_deref() == Some(k.as_str())))
+                .collect();
+            if let Some(n) = to_usize(*last) {
+                entries.drain(..entries.len().saturating_sub(n));
+            }
+            let text = match cli.format {
+                Format::Json => {
+                    let mut v = header("ok");
+                    v["entries"] = json!(entries);
+                    v["skipped_lines"] = json!(listing.skipped_lines);
+                    output::to_json(&v)?
+                }
+                _ => entries
+                    .iter()
+                    .map(|e| {
+                        let validity = match e.valid {
+                            Some(true) => "valid",
+                            Some(false) => "invalid",
+                            None => "-",
+                        };
+                        format!(
+                            "{}  {:<8} {:<7} {:<5} {:<7}  {}\n",
+                            e.id,
+                            e.command,
+                            e.instruction_type.as_deref().unwrap_or("-"),
+                            e.status,
+                            validity,
+                            e.preview
+                        )
+                    })
+                    .collect(),
+            };
+            if listing.skipped_lines > 0 && cli.format != Format::Json && !cli.quiet {
+                eprintln!("proompt: warning: skipped {} unreadable index line(s)", listing.skipped_lines);
+            }
+            print_stdout(&text)?;
+        }
+        HistoryAction::Show { id } => {
+            let (request, report) = history::show(&dir, id)?;
+            let text = match cli.format {
+                Format::Json => {
+                    let mut v = header("ok");
+                    v["id"] = json!(id);
+                    v["request"] = request;
+                    v["report"] = report;
+                    output::to_json(&v)?
+                }
+                _ => {
+                    let primary = report["artifacts"]
+                        .as_array()
+                        .and_then(|a| a.iter().find(|x| x["role"] == "primary"))
+                        .and_then(|x| x["content"].as_str())
+                        .unwrap_or("");
+                    format!(
+                        "id: {id}\ntimestamp: {}\ncommand: {}\ntype: {}\nstatus: {}\ninput:\n{}\n\nprompt:\n{}\n",
+                        request["timestamp"].as_str().unwrap_or("-"),
+                        request["command"].as_str().unwrap_or("-"),
+                        request["instruction_type"].as_str().unwrap_or("-"),
+                        report["status"].as_str().unwrap_or("-"),
+                        request["input"].as_str().unwrap_or(""),
+                        primary
+                    )
+                }
+            };
+            print_stdout(&text)?;
+        }
+    }
+    Ok(0)
 }
 
 fn models(cli: &Cli, a: &ModelsArgs, diag: &Diag) -> Result<u8> {
@@ -478,11 +689,12 @@ fn config_cmd(cli: &Cli, action: &ConfigAction) -> Result<u8> {
                 "target": cfg.target,
                 "optimization": cfg.controls,
                 "limits": cfg.limits,
+                "history": { "dir": cfg.history_dir.as_ref().map(|p| p.display().to_string()) },
             });
             let text = match cli.format {
                 Format::Json => output::to_json(&value)?,
                 _ => format!(
-                    "config_file = {}\n\n[provider]\nbase_url = {}\ngenerator_model = {}\napi_key ({ENV_API_KEY}) = {key}\ntimeout_secs = {}\ntemperature = {}\nallow_remote = {}\n\n[target]\nid = {}\nprovider_model = {}\n\n[optimization]\nreasoning = {}\nverbosity = {}\ndepth = {}\nobjective = {}\nstrategy = {}\n\n[limits]\nmax_prompt_chars = {}\nmax_input_tokens = {}\nmax_output_tokens = {}\ntotal_token_budget = {}\nmax_iterations = {}\n",
+                    "config_file = {}\n\n[provider]\nbase_url = {}\ngenerator_model = {}\napi_key ({ENV_API_KEY}) = {key}\ntimeout_secs = {}\ntemperature = {}\nallow_remote = {}\n\n[target]\nid = {}\nprovider_model = {}\n\n[optimization]\nreasoning = {}\nverbosity = {}\ndepth = {}\nobjective = {}\nstrategy = {}\n\n[limits]\nmax_prompt_chars = {}\nmax_input_tokens = {}\nmax_output_tokens = {}\ntotal_token_budget = {}\nmax_iterations = {}\n\n[history]\ndir = {}\n",
                     cfg.source.as_ref().map_or("(none, using defaults)".to_string(), |p| p.display().to_string()),
                     cfg.provider.base_url,
                     cfg.provider.generator_model,
@@ -501,6 +713,7 @@ fn config_cmd(cli: &Cli, action: &ConfigAction) -> Result<u8> {
                     cfg.limits.max_output_tokens,
                     cfg.limits.total_token_budget.map_or("unset".into(), |v| v.to_string()),
                     cfg.limits.max_iterations,
+                    cfg.history_dir.as_ref().map_or("unset (history disabled)".into(), |p| p.display().to_string()),
                 ),
             };
             print_stdout(&text)?;

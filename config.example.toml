@@ -38,3 +38,8 @@ max_output_tokens = 2048
 max_iterations = 2      # 1..=5 LLM requests, including corrections
 # max_input_tokens = 8000
 # total_token_budget = 20000
+
+[history]
+# Opt-in file-based history of generate/optimize runs. Relative paths are
+# resolved against this file's directory. Also: --history DIR, PROOMPT_HISTORY_DIR.
+# dir = "history"

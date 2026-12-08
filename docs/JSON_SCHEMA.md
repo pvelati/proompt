@@ -68,6 +68,8 @@ listed here is always present, and absent values are `null`.
 | `assumptions`             | string[]                   | assumptions reported by the generator                         |
 | `warnings`                | string[]                   | also printed to stderr unless `--quiet`                       |
 | `written_files`           | string[]                   | paths written with `--output`                                 |
+| `files`                   | FileValidation[]           | per-file results of `validate --path` (otherwise empty)       |
+| `history_entry`           | string \| null             | history entry directory, when history is enabled             |
 | `error`                   | Error \| null              | set when `status` is `error`                                  |
 
 **Artifact**: `{ "name": "PROMPT.txt", "role": "primary" | "auxiliary", "content": "..." }`
@@ -113,6 +115,15 @@ In v0.1, `enforced` is always `false`.
 **stop_reason** is one of `validated`, `iteration_limit`, `budget_exhausted`, `input_limit`, `timeout`,
 `provider_error`.
 
+**FileValidation**
+
+```json
+{ "path": "prompts/a.md", "validation": Validation, "estimated_prompt_tokens": TokenCount }
+```
+
+With `--path`, the top-level `validation` and `estimated_prompt_tokens` are `null` and each file is
+reported in `files`; `error.message` lists the invalid files.
+
 `validate` makes no requests. Its `usage`, `reasoning`, and `stop_reason` are `null`, and `requests` is
 empty.
 
@@ -136,10 +147,28 @@ empty.
 
 `availability` is `verified` only after `--check` has queried `GET /models`.
 
+## `history list` / `history show`
+
+```json
+{
+  "schema_version": "1", "proompt_version": "0.1.0", "command": "history", "status": "ok",
+  "history_dir": "/path/to/history",
+  "entries": [
+    { "id": "20260101T120000Z-0000", "timestamp": "2026-01-01T12:00:00Z", "command": "generate",
+      "status": "ok" | "error", "instruction_type": "goal" | null, "valid": true | false | null,
+      "char_count": 42 | null, "error_code": "..." | null, "preview": "first 120 characters" }
+  ],
+  "skipped_lines": 0
+}
+```
+
+`history show ID` returns the same header plus `id`, `request` (the stored `request.json`), and `report`
+(the stored `report.json`, schema `"1"`).
+
 ## `config show`
 
 This command writes the effective configuration as an object with `config_file`, `provider`, `target`,
-`optimization`, and `limits`. The API key is never included; `provider.api_key` is `"set (redacted)"` or
+`optimization`, `limits`, and `history` (`{"dir": string | null}`). The API key is never included; `provider.api_key` is `"set (redacted)"` or
 `"not set"`.
 
 ## Errors

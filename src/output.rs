@@ -51,6 +51,14 @@ impl From<&Error> for ErrorInfo {
     }
 }
 
+/// Validation result of one prompt file (`validate --path`).
+#[derive(Debug, Clone, Serialize)]
+pub struct FileValidation {
+    pub path: String,
+    pub validation: ValidationReport,
+    pub estimated_prompt_tokens: TokenCount,
+}
+
 /// Versioned report for `generate`, `optimize`, and `validate`.
 /// Documented in `docs/JSON_SCHEMA.md`.
 #[derive(Debug, Clone, Serialize)]
@@ -73,6 +81,10 @@ pub struct Report {
     pub assumptions: Vec<String>,
     pub warnings: Vec<String>,
     pub written_files: Vec<String>,
+    /// Per-file results of `validate --path` (empty otherwise).
+    pub files: Vec<FileValidation>,
+    /// History entry directory, when history is enabled.
+    pub history_entry: Option<String>,
     pub error: Option<ErrorInfo>,
 }
 
@@ -97,6 +109,8 @@ impl Report {
             assumptions: Vec::new(),
             warnings: Vec::new(),
             written_files: Vec::new(),
+            files: Vec::new(),
+            history_entry: None,
             error: None,
         }
     }
@@ -171,6 +185,12 @@ fn render_text(r: &Report) -> String {
         if let Some(t) = &r.estimated_prompt_tokens {
             out.push_str(&format!("tokens: {}\n", count_str(t)));
         }
+        for f in &r.files {
+            out.push_str(&format!("{}: {}\n", f.path, if f.validation.valid { "valid" } else { "INVALID" }));
+            for l in validation_lines(&f.validation).iter().skip(1) {
+                out.push_str(&format!("  {l}\n"));
+            }
+        }
         return out;
     }
     if !r.written_files.is_empty() {
@@ -199,6 +219,16 @@ fn render_markdown(r: &Report) -> String {
         }
         s.push('\n');
     }
+    if !r.files.is_empty() {
+        s.push_str("## Files\n\n");
+        for f in &r.files {
+            s.push_str(&format!("### {}\n\n", f.path));
+            for l in validation_lines(&f.validation) {
+                s.push_str(&format!("- {l}\n"));
+            }
+            s.push('\n');
+        }
+    }
     if let Some(u) = &r.usage {
         s.push_str("## Usage\n\n");
         s.push_str(&format!("- requests: {}\n", u.requests));
@@ -221,6 +251,9 @@ fn render_markdown(r: &Report) -> String {
             s.push_str(&format!("- {w}\n"));
         }
         s.push('\n');
+    }
+    if let Some(h) = &r.history_entry {
+        s.push_str(&format!("## History\n\n- {h}\n\n"));
     }
     if !r.written_files.is_empty() {
         s.push_str("## Written files\n\n");
