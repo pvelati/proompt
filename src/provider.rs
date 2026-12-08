@@ -6,8 +6,11 @@
 //! - Environment proxies and redirects are disabled, so data is only sent
 //!   to the configured endpoint.
 //! - Response bodies are size-limited.
+//! - The optional response cache stores request and response bodies (never credentials) and is
+//!   only used on an exact request-body match.
 
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use reqwest::blocking::{Client, RequestBuilder, Response};
@@ -16,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{is_loopback, ProviderConfig, ENV_API_KEY};
 use crate::error::{Error, Result};
+use crate::hash::fnv1a64;
 
 const MAX_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_ERROR_SNIPPET: usize = 200;
@@ -52,6 +56,8 @@ pub struct Usage {
 pub struct ChatResponse {
     pub content: String,
     pub usage: Option<Usage>,
+    /// Model name reported by the endpoint, which may differ from the requested name.
+    pub model: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -60,11 +66,15 @@ struct ChatRequestBody<'a> {
     messages: &'a [ChatMessage],
     max_tokens: u32,
     temperature: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seed: Option<u64>,
     stream: bool,
 }
 
 #[derive(Deserialize)]
 struct RawChatResponse {
+    #[serde(default)]
+    model: Option<String>,
     choices: Vec<RawChoice>,
     #[serde(default)]
     usage: Option<RawUsage>,
@@ -134,7 +144,19 @@ pub fn display_url(url: &Url) -> String {
 pub struct HttpProvider {
     client: Client,
     cfg: ProviderConfig,
+    cache: Option<PathBuf>,
 }
+
+/// One cached exchange; `request` is compared verbatim on lookup.
+#[derive(Serialize, Deserialize)]
+struct CacheEntry {
+    version: u32,
+    endpoint: String,
+    request: String,
+    response: String,
+}
+
+const CACHE_VERSION: u32 = 1;
 
 impl HttpProvider {
     /// Build a provider after validating the endpoint policy.
@@ -164,7 +186,15 @@ impl HttpProvider {
         let client = builder
             .build()
             .map_err(|e| Error::Provider(format!("cannot initialise HTTP client: {}", cause_chain(&e))))?;
-        Ok(Self { client, cfg: cfg.clone() })
+        Ok(Self { client, cfg: cfg.clone(), cache: None })
+    }
+
+    /// Replay successful responses from, and record them into, `dir`. The directory is created on
+    /// first write. Entries hold request and response bodies, which contain the prompt text.
+    #[must_use]
+    pub fn with_cache(mut self, dir: Option<PathBuf>) -> Self {
+        self.cache = dir;
+        self
     }
 
     fn endpoint(&self, path: &str) -> String {
@@ -210,23 +240,33 @@ impl HttpProvider {
 
     /// Send one non-streaming chat completion request.
     pub fn chat(&self, model: &str, messages: &[ChatMessage], max_tokens: u32) -> Result<ChatResponse> {
-        let body = ChatRequestBody { model, messages, max_tokens, temperature: self.cfg.temperature, stream: false };
-        let payload = serde_json::to_vec(&body).map_err(|e| Error::Provider(format!("cannot encode request: {e}")))?;
-        let req = self
-            .client
-            .post(self.endpoint("chat/completions"))
-            .header("content-type", "application/json")
-            .body(payload);
-        let resp = self.authorize(req).send().map_err(|e| self.map_send_error(e))?;
-        parse_chat_response(&self.read_body(resp)?)
+        let body = ChatRequestBody {
+            model,
+            messages,
+            max_tokens,
+            temperature: self.cfg.temperature,
+            seed: self.cfg.seed,
+            stream: false,
+        };
+        parse_chat_response(&self.post_json("chat/completions", &body)?)
     }
 
     /// POST a JSON body to `{base_url}/{path}` and return the raw (size-limited) response body.
     pub(crate) fn post_json(&self, path: &str, body: &impl Serialize) -> Result<Vec<u8>> {
-        let payload = serde_json::to_vec(body).map_err(|e| Error::Provider(format!("cannot encode request: {e}")))?;
-        let req = self.client.post(self.endpoint(path)).header("content-type", "application/json").body(payload);
+        let payload =
+            serde_json::to_string(body).map_err(|e| Error::Provider(format!("cannot encode request: {e}")))?;
+        let endpoint = self.endpoint(path);
+        let cached = self.cache.as_deref().map(|dir| cache_file(dir, &endpoint, &payload));
+        if let Some(hit) = cached.as_deref().and_then(|f| cache_lookup(f, &endpoint, &payload)) {
+            return Ok(hit);
+        }
+        let req = self.client.post(&endpoint).header("content-type", "application/json").body(payload.clone());
         let resp = self.authorize(req).send().map_err(|e| self.map_send_error(e))?;
-        self.read_body(resp)
+        let bytes = self.read_body(resp)?;
+        if let Some(file) = cached {
+            cache_store(&file, endpoint, payload, &bytes)?;
+        }
+        Ok(bytes)
     }
 
     /// List model identifiers reported by `GET /models`.
@@ -254,7 +294,34 @@ fn is_timeout_io(e: &std::io::Error) -> bool {
     false
 }
 
-/// Short, single-line, printable excerpt of an error body.
+fn cache_file(dir: &Path, endpoint: &str, payload: &str) -> PathBuf {
+    let key = fnv1a64(format!("{endpoint}\n{payload}").as_bytes());
+    dir.join(format!("{key:016x}.json"))
+}
+
+/// A missing, unreadable, or mismatching entry is a miss.
+fn cache_lookup(file: &Path, endpoint: &str, payload: &str) -> Option<Vec<u8>> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let entry: CacheEntry = serde_json::from_str(&text).ok()?;
+    (entry.version == CACHE_VERSION && entry.endpoint == endpoint && entry.request == payload)
+        .then(|| entry.response.into_bytes())
+}
+
+fn cache_store(file: &Path, endpoint: String, request: String, response: &[u8]) -> Result<()> {
+    let Ok(response) = String::from_utf8(response.to_vec()) else {
+        return Ok(());
+    };
+    let entry = CacheEntry { version: CACHE_VERSION, endpoint, request, response };
+    let fail = |e: &dyn std::fmt::Display| Error::Output(format!("cannot write cache entry {}: {e}", file.display()));
+    let text = serde_json::to_string(&entry).map_err(|e| fail(&e))?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| fail(&e))?;
+    }
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, text).map_err(|e| fail(&e))?;
+    std::fs::rename(&tmp, file).map_err(|e| fail(&e))
+}
+
 /// Render an error and its sources as one sanitized line.
 fn cause_chain(e: &(dyn std::error::Error + 'static)) -> String {
     let mut parts = vec![e.to_string()];
@@ -269,6 +336,7 @@ fn cause_chain(e: &(dyn std::error::Error + 'static)) -> String {
     snippet(parts.join(": ").as_bytes())
 }
 
+/// Short, single-line, printable excerpt of an error body.
 fn snippet(body: &[u8]) -> String {
     let text = String::from_utf8_lossy(body);
     let cleaned: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(MAX_ERROR_SNIPPET).collect();
@@ -297,7 +365,7 @@ pub fn parse_chat_response(bytes: &[u8]) -> Result<ChatResponse> {
         total_tokens: u.total_tokens,
         reasoning_tokens: u.completion_tokens_details.and_then(|d| d.reasoning_tokens),
     });
-    Ok(ChatResponse { content, usage })
+    Ok(ChatResponse { content, usage, model: raw.model.filter(|m| !m.trim().is_empty()) })
 }
 
 #[cfg(test)]
@@ -312,6 +380,7 @@ mod tests {
             api_key: key.then(|| Secret::new("k".into())),
             timeout_secs: 5,
             temperature: 0.2,
+            seed: None,
             allow_remote: remote,
         }
     }

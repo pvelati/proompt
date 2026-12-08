@@ -4,7 +4,7 @@
 //! Jev does not generate text: it answers typed questions about a state with calibrated
 //! probabilities. Proompt sends the instruction as the state and asks one atomic question per
 //! quality property, then combines the answers in code. The results gate CI (`evaluate`) and feed
-//! review findings back into the generator (`--judge` with the `refine` strategy).
+//! review findings back into the generator (see [`crate::search`]).
 //!
 //! The same endpoint policy as the generator applies: non-loopback endpoints (including the
 //! default TypeSafe cloud API) are refused unless `[judge] allow_remote = true`, and the API key is
@@ -15,9 +15,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::config::{is_loopback, Config, JudgeConfig, ProviderConfig, Strategy, ENV_JUDGE_API_KEY};
+use crate::config::{is_loopback, JudgeConfig, ProviderConfig, ENV_JUDGE_API_KEY};
 use crate::error::{Error, Result};
-use crate::optimizer::{self, effective_max_output, summarize, ArtifactRole, OptimizeRequest, Outcome};
 use crate::provider::{display_url, HttpProvider};
 use crate::validation::InstructionType;
 
@@ -184,9 +183,17 @@ impl Judge {
             api_key: cfg.api_key.clone(),
             timeout_secs: cfg.timeout_secs,
             temperature: 0.0,
+            seed: None,
             allow_remote: cfg.allow_remote,
         };
         Ok(Self { http: HttpProvider::without_policy_check(&pc)?, model: cfg.model.clone() })
+    }
+
+    /// Replay and record judge responses in `dir` (see [`HttpProvider::with_cache`]).
+    #[must_use]
+    pub fn with_cache(mut self, dir: Option<std::path::PathBuf>) -> Self {
+        self.http = self.http.with_cache(dir);
+        self
     }
 
     /// Judge one instruction. `min_confidence` marks answers for human review.
@@ -327,79 +334,6 @@ pub fn parse_response(bytes: &[u8], declared: InstructionType, min_confidence: f
         uncertain,
         usage: raw.usage.map(|u| JudgeUsage { input_tokens: u.input_tokens, output_tokens: u.output_tokens }),
     })
-}
-
-/// Judge the primary artifact of a successful run. With the `refine` strategy and findings to
-/// address, run one more optimization round with the findings as feedback (within the remaining
-/// request and token limits), judge the new candidate, and keep whichever valid candidate scores
-/// higher. Judge failures become warnings; the generated prompt is never discarded because of them.
-pub fn judge_and_refine(
-    provider: &HttpProvider,
-    cfg: &Config,
-    req: &OptimizeRequest,
-    mut outcome: Outcome,
-    judge: &Judge,
-) -> (Outcome, Option<Judgement>) {
-    let primary = |o: &Outcome| o.artifacts.iter().find(|a| a.role == ArtifactRole::Primary).map(|a| a.content.clone());
-    let Some(prompt) = primary(&outcome).filter(|_| outcome.error.is_none()) else {
-        return (outcome, None);
-    };
-    let first = match judge.evaluate(req.kind, &prompt, DEFAULT_MIN_CONFIDENCE) {
-        Ok(j) => j,
-        Err(e) => {
-            outcome.warnings.push(format!("judge failed: {e}"));
-            return (outcome, None);
-        }
-    };
-    if cfg.controls.strategy != Strategy::Refine || first.findings.is_empty() {
-        return (outcome, Some(first));
-    }
-    let used_requests = u32::try_from(outcome.requests.len()).unwrap_or(u32::MAX);
-    let remaining_requests = cfg.limits.max_iterations.saturating_sub(used_requests);
-    let used_tokens: u64 = outcome.requests.iter().map(|r| r.budget_charged).sum();
-    let remaining_tokens = cfg.limits.total_token_budget.map(|b| b.saturating_sub(used_tokens));
-    if remaining_requests == 0 || remaining_tokens == Some(0) {
-        outcome.warnings.push("judge findings were not addressed: no requests or tokens left for another round".into());
-        return (outcome, Some(first));
-    }
-
-    let mut round_cfg = cfg.clone();
-    round_cfg.limits.max_iterations = remaining_requests;
-    round_cfg.limits.total_token_budget = remaining_tokens;
-    let mut round_req = req.clone();
-    round_req.feedback = first.findings.clone();
-    let second = optimizer::run(provider, &round_cfg, &round_req);
-
-    outcome.requests.extend(second.requests.iter().cloned());
-    outcome.warnings.extend(second.warnings.iter().cloned());
-    let max_output = effective_max_output(cfg, &mut Vec::new());
-    outcome.usage = summarize(cfg, max_output, &outcome.requests);
-
-    let candidate = primary(&second).filter(|_| second.error.is_none());
-    let Some(candidate) = candidate else {
-        let why = second.error.map_or_else(|| "no prompt".to_string(), |e| e.to_string());
-        outcome
-            .warnings
-            .push(format!("judge refinement round produced no valid prompt ({why}); kept the first prompt"));
-        return (outcome, Some(first));
-    };
-    match judge.evaluate(req.kind, &candidate, DEFAULT_MIN_CONFIDENCE) {
-        Ok(j) if j.quality > first.quality => {
-            outcome.artifacts = second.artifacts;
-            outcome.validation = second.validation;
-            outcome.assumptions = second.assumptions;
-            outcome.stop_reason = second.stop_reason;
-            (outcome, Some(j))
-        }
-        Ok(_) => {
-            outcome.warnings.push("the judge-refined prompt did not score higher; kept the first prompt".into());
-            (outcome, Some(first))
-        }
-        Err(e) => {
-            outcome.warnings.push(format!("judge failed on the refined prompt ({e}); kept the first prompt"));
-            (outcome, Some(first))
-        }
-    }
 }
 
 /// One-line summary for logs and text output.

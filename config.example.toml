@@ -13,6 +13,8 @@ base_url = "http://127.0.0.1:11434/v1"
 generator_model = "qwen4-35b-a3b"
 timeout_secs = 120
 temperature = 0.2
+# Sampling seed for reproducible runs (sent only when set; not every server honours it).
+# seed = 42
 # Non-loopback endpoints are refused unless explicitly allowed.
 allow_remote = false
 

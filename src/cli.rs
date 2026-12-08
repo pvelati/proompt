@@ -9,16 +9,18 @@ use serde_json::json;
 
 use proompt::bundle::{self, BundleRequest};
 use proompt::config::{
-    self, CliOverrides, Config, Depth, EnvOverrides, Objective, Reasoning, Strategy, Verbosity, ENV_API_KEY,
+    self, CliOverrides, Config, Depth, EnvOverrides, Objective, Preset, Reasoning, Strategy, Verbosity, ENV_API_KEY,
     ENV_JUDGE_API_KEY,
 };
 use proompt::error::{Error, Result};
+use proompt::hash::content_hash;
 use proompt::history;
 use proompt::input::{self, InputFormat, MAX_CONTEXT_FILES};
 use proompt::judge::{self, Judge, Judgement, DEFAULT_MIN_CONFIDENCE};
-use proompt::optimizer::{self, ArtifactRole, ContextDoc, Mode, OptimizeRequest, Outcome};
+use proompt::optimizer::{self, ArtifactRole, ContextDoc, Estimate, Mode, OptimizeRequest, Outcome, MAX_CANDIDATES};
 use proompt::output::{self, FileValidation, Format, Report};
 use proompt::provider::{display_url, HttpProvider};
+use proompt::search::{self, SearchOptions, DEFAULT_ROUNDS, MAX_ROUNDS};
 use proompt::tokens::{estimate_tokens, TokenCount};
 use proompt::validation::{validate_prompt, InstructionType, ValidationReport};
 
@@ -165,9 +167,12 @@ pub struct RunArgs {
     /// Optimization objective: quality, balanced, tokens
     #[arg(long, value_name = "OBJECTIVE")]
     pub optimization: Option<Objective>,
-    /// Strategy: single, refine
+    /// Strategy: single, refine, reflect (reflect requires --judge)
     #[arg(long, value_name = "STRATEGY")]
     pub strategy: Option<Strategy>,
+    /// Preset for strategy, requests, output tokens and budget: light, medium, heavy (explicit flags win)
+    #[arg(long, value_name = "PRESET")]
+    pub preset: Option<Preset>,
     /// Maximum characters in the primary prompt (default 499)
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..=1_000_000))]
     pub max_prompt_chars: Option<u64>,
@@ -186,9 +191,24 @@ pub struct RunArgs {
     /// Do not record this run even if a history directory is configured
     #[arg(long)]
     pub no_history: bool,
-    /// Score the result with the Jev judge; with --strategy refine, address its findings in one more round
+    /// Score the result with the Jev judge; with --strategy refine or reflect, address its findings
     #[arg(long)]
     pub judge: bool,
+    /// Generate N candidates in different styles and keep the one the judge scores highest (2-5)
+    #[arg(long, value_name = "N", requires = "judge", value_parser = clap::value_parser!(u32).range(2..=i64::from(MAX_CANDIDATES)))]
+    pub candidates: Option<u32>,
+    /// Improvement rounds for --strategy reflect (1-10, default 3)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_ROUNDS)))]
+    pub rounds: Option<u32>,
+    /// Sampling seed sent to the generator, for more reproducible runs where the server honours it
+    #[arg(long, value_name = "N")]
+    pub seed: Option<u64>,
+    /// Cache identical generator and judge requests as JSON files in DIR (replays responses offline)
+    #[arg(long, value_name = "DIR")]
+    pub cache: Option<PathBuf>,
+    /// Build the request(s) and print a worst-case cost estimate without sending anything
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]
@@ -339,22 +359,28 @@ fn read_input(inline: Option<&str>, format: InputFormat) -> Result<(String, Vec<
 }
 
 fn run_config(cli: &Cli, r: &RunArgs) -> Result<Config> {
-    load_config(
-        cli,
-        CliOverrides {
-            generator_model: cli.model.clone(),
-            reasoning: r.reasoning,
-            verbosity: r.verbosity,
-            depth: r.depth,
-            objective: r.optimization,
-            strategy: r.strategy,
-            max_prompt_chars: to_usize(r.max_prompt_chars),
-            max_output_tokens: r.max_output_tokens,
-            total_token_budget: r.total_token_budget,
-            max_iterations: r.max_iterations,
-            history_dir: r.history.clone(),
-        },
-    )
+    let mut overrides = CliOverrides {
+        generator_model: cli.model.clone(),
+        reasoning: r.reasoning,
+        verbosity: r.verbosity,
+        depth: r.depth,
+        objective: r.optimization,
+        strategy: r.strategy,
+        max_prompt_chars: to_usize(r.max_prompt_chars),
+        max_output_tokens: r.max_output_tokens,
+        total_token_budget: r.total_token_budget,
+        max_iterations: r.max_iterations,
+        history_dir: r.history.clone(),
+        seed: r.seed,
+    };
+    if let Some(p) = r.preset {
+        p.apply(&mut overrides);
+    }
+    let cfg = load_config(cli, overrides)?;
+    if cfg.controls.strategy == Strategy::Reflect && !r.judge {
+        return Err(Error::Config("strategy 'reflect' requires --judge".into()));
+    }
+    Ok(cfg)
 }
 
 fn read_run_input(r: &RunArgs) -> Result<(String, Vec<ContextDoc>)> {
@@ -386,8 +412,8 @@ struct HistoryInput<'a> {
 fn prepare_run(cli: &Cli, r: &RunArgs, diag: &Diag) -> Result<Prepared> {
     let cfg = run_config(cli, r)?;
     let (text, context) = read_run_input(r)?;
-    let provider = HttpProvider::new(&cfg.provider)?;
-    let judge = if r.judge { Some(Judge::new(&cfg.judge)?) } else { None };
+    let provider = HttpProvider::new(&cfg.provider)?.with_cache(r.cache.clone());
+    let judge = if r.judge { Some(Judge::new(&cfg.judge)?.with_cache(r.cache.clone())) } else { None };
     diag.info(&format!(
         "endpoint {} | generator model {} | target {} | up to {} request(s) per prompt",
         display_url(&cfg.provider.base_url),
@@ -419,7 +445,24 @@ fn fill_report(report: &mut Report, cfg: &Config, outcome: Outcome) -> Option<Er
         .iter()
         .find(|a| a.role == ArtifactRole::Primary)
         .map(|a| TokenCount::estimated(estimate_tokens(&a.content)));
+    report.prompt_hash =
+        report.artifacts.iter().find(|a| a.role == ArtifactRole::Primary).map(|a| content_hash(&a.content));
+    for m in report.requests.iter().filter_map(|r| r.reported_model.as_ref()) {
+        if !report.reported_models.contains(m) {
+            report.reported_models.push(m.clone());
+        }
+    }
     outcome.error
+}
+
+/// Print a dry-run report: configuration and input were checked, nothing was sent.
+fn finish_dry_run(cli: &Cli, cfg: &Config, mut report: Report, estimate: Estimate) -> Result<u8> {
+    report.target_model = Some(cfg.target.id.clone());
+    report.generator_model = Some(cfg.provider.generator_model.clone());
+    report.controls = Some(cfg.controls);
+    report.estimate = Some(estimate);
+    print_stdout(&output::render_report(&report, cli.format)?)?;
+    Ok(0)
 }
 
 /// Write artifacts, record history, and print the report.
@@ -495,14 +538,30 @@ fn generate(cli: &Cli, a: &GenArgs, mode: Mode, diag: &Diag) -> Result<u8> {
     let Prepared { cfg, text, context, provider, judge } = prepare_run(cli, &a.run, diag)?;
     let context_names: Vec<String> = context.iter().map(|c| c.name.clone()).collect();
     let req = OptimizeRequest::new(mode, a.kind, text, context);
-    let mut outcome = optimizer::run(&provider, &cfg, &req);
-    let mut judgement = None;
-    if let Some(j) = &judge {
-        (outcome, judgement) = judge::judge_and_refine(&provider, &cfg, &req, outcome, j);
-    }
-
+    let opts = SearchOptions {
+        candidates: a.run.candidates.unwrap_or(1),
+        rounds: search::rounds_for(cfg.controls.strategy, a.run.rounds.unwrap_or(DEFAULT_ROUNDS)),
+    };
     let mut report = Report::new(if mode == Mode::Generate { "generate" } else { "optimize" });
     report.instruction_type = Some(a.kind);
+    if a.run.dry_run {
+        let (runs, judged) = if judge.is_some() {
+            let runs = opts.candidates + opts.rounds;
+            (runs, runs)
+        } else {
+            (1, 0)
+        };
+        let est = optimizer::estimate(&cfg, &req).repeated(runs, judged, cfg.limits.total_token_budget);
+        return finish_dry_run(cli, &cfg, report, est);
+    }
+    let (outcome, judgement) = match &judge {
+        Some(j) => {
+            let result = search::run(&provider, &cfg, &req, j, opts);
+            report.search = result.attempts;
+            (result.outcome, result.judgement)
+        }
+        None => (optimizer::run(&provider, &cfg, &req), None),
+    };
     let error = fill_report(&mut report, &cfg, outcome);
     report.judgement = judgement;
     finish_run(cli, &a.run, &cfg, report, error, HistoryInput { input: &req.input, context_names }, diag)
@@ -511,13 +570,23 @@ fn generate(cli: &Cli, a: &GenArgs, mode: Mode, diag: &Diag) -> Result<u8> {
 fn bundle_cmd(cli: &Cli, a: &BundleArgs, diag: &Diag) -> Result<u8> {
     let extras = a.doc.iter().map(|d| bundle::parse_doc_spec(d)).collect::<Result<Vec<_>>>()?;
     let docs = bundle::document_plan(extras, !a.no_architecture)?;
+    if a.run.candidates.is_some() || a.run.rounds.is_some() {
+        return Err(Error::Config("bundle does not support --candidates or --rounds".into()));
+    }
     let Prepared { cfg, text, context, provider, judge } = prepare_run(cli, &a.run, diag)?;
+    if cfg.controls.strategy == Strategy::Reflect {
+        return Err(Error::Config("bundle does not support strategy 'reflect'".into()));
+    }
     let context_names: Vec<String> = context.iter().map(|c| c.name.clone()).collect();
     let req = BundleRequest { input: text, context, docs };
-    let outcome = bundle::run(&provider, &cfg, &req);
-
     let mut report = Report::new("bundle");
     report.instruction_type = Some(InstructionType::Goal);
+    if a.run.dry_run {
+        let est = bundle::estimate(&cfg, &req);
+        let est = Estimate { judge_requests: u32::from(judge.is_some()), ..est };
+        return finish_dry_run(cli, &cfg, report, est);
+    }
+    let outcome = bundle::run(&provider, &cfg, &req);
     let error = fill_report(&mut report, &cfg, outcome);
     if let (None, Some(j)) = (&error, &judge) {
         let prompt = report.artifacts.iter().find(|x| x.role == ArtifactRole::Primary).map(|x| x.content.clone());
@@ -871,6 +940,7 @@ fn config_cmd(cli: &Cli, action: &ConfigAction) -> Result<u8> {
                     "api_key": key,
                     "timeout_secs": cfg.provider.timeout_secs,
                     "temperature": cfg.provider.temperature,
+                    "seed": cfg.provider.seed,
                     "allow_remote": cfg.provider.allow_remote,
                 },
                 "target": cfg.target,
@@ -888,12 +958,13 @@ fn config_cmd(cli: &Cli, action: &ConfigAction) -> Result<u8> {
             let text = match cli.format {
                 Format::Json => output::to_json(&value)?,
                 _ => format!(
-                    "config_file = {}\n\n[provider]\nbase_url = {}\ngenerator_model = {}\napi_key ({ENV_API_KEY}) = {key}\ntimeout_secs = {}\ntemperature = {}\nallow_remote = {}\n\n[target]\nid = {}\nprovider_model = {}\n\n[optimization]\nreasoning = {}\nverbosity = {}\ndepth = {}\nobjective = {}\nstrategy = {}\n\n[limits]\nmax_prompt_chars = {}\nmax_input_tokens = {}\nmax_output_tokens = {}\ntotal_token_budget = {}\nmax_iterations = {}\n\n[history]\ndir = {}\n\n[judge]\nbase_url = {}\nmodel = {}\napi_key ({ENV_JUDGE_API_KEY}) = {judge_key}\ntimeout_secs = {}\nallow_remote = {}\n",
+                    "config_file = {}\n\n[provider]\nbase_url = {}\ngenerator_model = {}\napi_key ({ENV_API_KEY}) = {key}\ntimeout_secs = {}\ntemperature = {}\nseed = {}\nallow_remote = {}\n\n[target]\nid = {}\nprovider_model = {}\n\n[optimization]\nreasoning = {}\nverbosity = {}\ndepth = {}\nobjective = {}\nstrategy = {}\n\n[limits]\nmax_prompt_chars = {}\nmax_input_tokens = {}\nmax_output_tokens = {}\ntotal_token_budget = {}\nmax_iterations = {}\n\n[history]\ndir = {}\n\n[judge]\nbase_url = {}\nmodel = {}\napi_key ({ENV_JUDGE_API_KEY}) = {judge_key}\ntimeout_secs = {}\nallow_remote = {}\n",
                     cfg.source.as_ref().map_or("(none, using defaults)".to_string(), |p| p.display().to_string()),
                     cfg.provider.base_url,
                     cfg.provider.generator_model,
                     cfg.provider.timeout_secs,
                     cfg.provider.temperature,
+                    cfg.provider.seed.map_or("unset".into(), |v| v.to_string()),
                     cfg.provider.allow_remote,
                     cfg.target.id,
                     cfg.target.provider_model,

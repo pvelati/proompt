@@ -133,6 +133,7 @@ pub fn chat_body(content: &str, usage: Option<(u64, u64, u64)>) -> String {
     let mut v = serde_json::json!({
         "id": "synthetic",
         "object": "chat.completion",
+        "model": "synthetic-model",
         "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
     });
     if let Some((p, c, t)) = usage {

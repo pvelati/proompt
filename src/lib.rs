@@ -8,6 +8,7 @@
 pub mod bundle;
 pub mod config;
 pub mod error;
+pub mod hash;
 pub mod history;
 pub mod input;
 pub mod judge;
@@ -15,6 +16,8 @@ pub mod model;
 pub mod optimizer;
 pub mod output;
 pub mod provider;
+pub mod search;
+pub mod suite;
 pub mod tokens;
 pub mod validation;
 

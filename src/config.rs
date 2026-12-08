@@ -79,9 +79,30 @@ str_enum!(
     Objective { Quality => "quality", Balanced => "balanced", Tokens => "tokens" }
 );
 str_enum!(
-    /// Generation strategy.
-    Strategy { Single => "single", Refine => "refine" }
+    /// Generation strategy. `reflect` needs the judge: it re-optimizes the best prompt against the
+    /// judge's findings for several rounds and stops early when a round does not improve it.
+    Strategy { Single => "single", Refine => "refine", Reflect => "reflect" }
 );
+
+str_enum!(
+    /// Cost/quality preset. It fills only the overrides not set explicitly on the command line.
+    Preset { Light => "light", Medium => "medium", Heavy => "heavy" }
+);
+
+impl Preset {
+    /// Fill unset fields of `o`: strategy, requests per run, output tokens per request, total budget.
+    pub fn apply(self, o: &mut CliOverrides) {
+        let (strategy, iterations, output, budget) = match self {
+            Self::Light => (Strategy::Single, 1, 1024, 4_000),
+            Self::Medium => (Strategy::Refine, 3, 2048, 16_000),
+            Self::Heavy => (Strategy::Refine, 5, 4096, 60_000),
+        };
+        o.strategy.get_or_insert(strategy);
+        o.max_iterations.get_or_insert(iterations);
+        o.max_output_tokens.get_or_insert(output);
+        o.total_token_budget.get_or_insert(budget);
+    }
+}
 
 /// A secret value that never appears in Debug output.
 #[derive(Clone, PartialEq, Eq)]
@@ -151,6 +172,8 @@ pub struct ProviderConfig {
     pub api_key: Option<Secret>,
     pub timeout_secs: u64,
     pub temperature: f32,
+    /// Sampling seed sent to the generator for reproducible runs, when the server supports it.
+    pub seed: Option<u64>,
     pub allow_remote: bool,
 }
 
@@ -220,6 +243,7 @@ struct FileProvider {
     generator_model: Option<String>,
     timeout_secs: Option<u64>,
     temperature: Option<f32>,
+    seed: Option<u64>,
     allow_remote: Option<bool>,
 }
 
@@ -257,6 +281,7 @@ pub struct CliOverrides {
     pub total_token_budget: Option<u64>,
     pub max_iterations: Option<u32>,
     pub history_dir: Option<PathBuf>,
+    pub seed: Option<u64>,
 }
 
 /// Values read from environment variables.
@@ -504,6 +529,7 @@ fn resolve(file: FileConfig, source: Option<PathBuf>, env: &EnvOverrides, cli: &
             api_key: env.api_key.clone(),
             timeout_secs,
             temperature,
+            seed: cli.seed.or(file.provider.seed),
             allow_remote: file.provider.allow_remote.unwrap_or(false),
         },
         target,
@@ -570,6 +596,21 @@ mod tests {
     fn env(pairs: &[(&str, &str)]) -> EnvOverrides {
         let map: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         EnvOverrides::from_lookup(|k| map.get(k).cloned())
+    }
+
+    #[test]
+    fn presets_fill_only_unset_overrides() {
+        let mut o = CliOverrides { max_iterations: Some(2), ..CliOverrides::default() };
+        Preset::Heavy.apply(&mut o);
+        assert_eq!(o.max_iterations, Some(2));
+        assert_eq!(o.strategy, Some(Strategy::Refine));
+        assert_eq!((o.max_output_tokens, o.total_token_budget), (Some(4096), Some(60_000)));
+        let mut o = CliOverrides::default();
+        Preset::Light.apply(&mut o);
+        assert_eq!((o.strategy, o.max_iterations), (Some(Strategy::Single), Some(1)));
+        let mut o = CliOverrides::default();
+        Preset::Medium.apply(&mut o);
+        assert_eq!(o.total_token_budget, Some(16_000));
     }
 
     #[test]

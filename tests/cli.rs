@@ -737,22 +737,16 @@ fn judge_refinement_keeps_the_first_prompt_when_it_cannot_improve() {
     let weak = || jev(0.3, 0.2, "natural", 1.0);
     let has = |w: &[String], s: &str| assert!(w.iter().any(|x| x.contains(s)), "{s}: {w:?}");
 
-    has(&run_case(first(), vec![weak()], &[]), "no requests or tokens left");
-    let mut gen = first();
-    gen.push(ok_candidate("Do the other task."));
+    let two = |p: &str| vec![ok_candidate(p), ok_candidate(p)];
+    let gen = |round: Vec<MockResponse>| first().into_iter().chain(round).collect::<Vec<_>>();
     has(
-        &run_case(gen, vec![weak(), jev(0.2, 0.2, "natural", 1.0)], &["--max-iterations", "3"]),
-        "did not score higher",
+        &run_case(gen(two("Do the other task.")), vec![weak(), jev(0.2, 0.2, "natural", 1.0)], &[]),
+        "improvement round 1 did not raise the judge quality",
     );
-    let mut gen = first();
-    gen.push(ok_candidate("Do the other task."));
-    has(
-        &run_case(gen, vec![weak(), MockResponse::ok("{}")], &["--max-iterations", "3"]),
-        "judge failed on the refined",
-    );
-    let mut gen = first();
-    gen.push(MockResponse::ok("garbage"));
-    has(&run_case(gen, vec![weak()], &["--max-iterations", "3"]), "produced no valid prompt");
+    let w = run_case(gen(two("Do the other task.")), vec![weak(), MockResponse::ok("{}")], &[]);
+    has(&w, "judge failed");
+    has(&w, "improvement round 1 did not raise");
+    has(&run_case(gen(vec![MockResponse::ok("garbage")]), vec![weak()], &[]), "round 1 produced no valid instruction");
 }
 
 #[test]
@@ -888,4 +882,147 @@ fn config_path_and_init_in_json() {
     let o = run(h.path(), &["config", "init", "--format", "json"], &[], None);
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
     assert_eq!(json(&o)["created"], true);
+}
+
+#[test]
+fn reflect_runs_rounds_until_quality_stops_improving() {
+    let h = home();
+    let gen = MockServer::start(vec![
+        ok_candidate("Do the task."),
+        ok_candidate("Do the task well."),
+        ok_candidate("Do the task well, then stop."),
+    ]);
+    let judge = MockServer::start(vec![
+        jev(0.3, 0.2, "natural", 1.0),
+        jev(0.45, 0.1, "natural", 2.0),
+        jev(0.4, 0.1, "natural", 2.0),
+    ]);
+    let env = [("PROOMPT_BASE_URL", gen.base_url.as_str()), ("PROOMPT_JUDGE_BASE_URL", judge.base_url.as_str())];
+    let args = ["generate", "--input", "parse rows", "--judge", "--strategy", "reflect", "--rounds", "4"];
+    let o = run(h.path(), &[&args[..], &["--max-iterations", "1", "--format", "json"]].concat(), &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let v = json(&o);
+    assert_eq!(v["artifacts"][0]["content"], "Do the task well.");
+    let search = v["search"].as_array().unwrap();
+    assert_eq!(search.len(), 3);
+    assert_eq!(search[1]["stage"], "round");
+    assert_eq!(search[1]["selected"], true);
+    assert_eq!(v["reported_models"], serde_json::json!(["synthetic-model"]));
+    assert!(v["prompt_hash"].as_str().unwrap().starts_with("fnv1a64:"));
+    let round = &gen.requests()[1].json()["messages"][1]["content"];
+    assert!(
+        round.as_str().unwrap().contains("<previous_instruction>\nDo the task.\n</previous_instruction>"),
+        "{round}"
+    );
+
+    let md = MockServer::start(vec![ok_candidate("Do the task.")]);
+    let mj = MockServer::start(vec![jev(0.9, 0.0, "natural", 3.0)]);
+    let env = [("PROOMPT_BASE_URL", md.base_url.as_str()), ("PROOMPT_JUDGE_BASE_URL", mj.base_url.as_str())];
+    let o = run(h.path(), &[&args[..], &["--max-iterations", "1", "--format", "markdown"]].concat(), &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let text = stdout(&o);
+    assert!(
+        text.contains("## Search") && text.contains("candidate 1: valid, quality") && text.contains("[selected]"),
+        "{text}"
+    );
+    assert!(text.contains("- hash: fnv1a64:"), "{text}");
+}
+
+#[test]
+fn candidates_keep_the_highest_judged_style() {
+    let h = home();
+    let gen = MockServer::start(vec![
+        ok_candidate("Do the task."),
+        MockResponse::ok("garbage"),
+        ok_candidate("Parse the rows into records."),
+    ]);
+    let judge = MockServer::start(vec![jev(0.4, 0.2, "natural", 1.0), jev(0.8, 0.1, "natural", 2.0)]);
+    let env = [("PROOMPT_BASE_URL", gen.base_url.as_str()), ("PROOMPT_JUDGE_BASE_URL", judge.base_url.as_str())];
+    let args = ["generate", "--input", "parse rows", "--judge", "--candidates", "3", "--max-iterations", "1"];
+    let o = run(h.path(), &[&args[..], &["--format", "json"]].concat(), &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let v = json(&o);
+    assert_eq!(v["artifacts"][0]["content"], "Parse the rows into records.");
+    let search = v["search"].as_array().unwrap();
+    assert_eq!(search.iter().map(|a| a["valid"].as_bool().unwrap()).collect::<Vec<_>>(), [true, false, true]);
+    assert_eq!(search[2]["selected"], true);
+    assert!(search[1]["variant"].is_string());
+    let system = gen.requests()[2].json()["messages"][0]["content"].as_str().unwrap().to_string();
+    assert!(system.contains("- Style: "), "{system}");
+
+    let o = run(h.path(), &["generate", "--input", "x", "--candidates", "2"], &[], None);
+    assert_eq!(o.status.code(), Some(2));
+    let o = run(h.path(), &["generate", "--input", "x", "--strategy", "reflect"], &[], None);
+    assert_eq!(o.status.code(), Some(3));
+    assert!(stderr(&o).contains("requires --judge"));
+    for extra in [&["--strategy", "reflect", "--judge"][..], &["--rounds", "2"][..]] {
+        let o = run(h.path(), &[&["bundle", "--input", "x"][..], extra].concat(), &[], None);
+        assert_eq!(o.status.code(), Some(3), "{extra:?} {}", stderr(&o));
+    }
+}
+
+#[test]
+fn dry_run_estimates_without_sending() {
+    let h = home();
+    let server = MockServer::start(vec![]);
+    let judge = MockServer::start(vec![]);
+    let env = [("PROOMPT_BASE_URL", server.base_url.as_str()), ("PROOMPT_JUDGE_BASE_URL", judge.base_url.as_str())];
+    let o = run(
+        h.path(),
+        &["generate", "--input", "parse rows", "--dry-run", "--preset", "light", "--format", "json"],
+        &env,
+        None,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let v = json(&o);
+    assert_eq!(v["estimate"]["optimization_runs"], 1);
+    assert_eq!(v["estimate"]["max_requests"], 1);
+    assert_eq!(v["estimate"]["judge_requests"], 0);
+    assert_eq!(v["controls"]["strategy"], "single");
+    assert!(v["estimate"]["worst_case_tokens"].as_u64().unwrap() <= 4000);
+
+    let args = ["generate", "--input", "x", "--dry-run", "--judge", "--candidates", "2", "--strategy", "reflect"];
+    let o = run(h.path(), &[&args[..], &["--rounds", "2", "--format", "json"]].concat(), &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let v = json(&o);
+    assert_eq!(v["estimate"]["optimization_runs"], 4);
+    assert_eq!(v["estimate"]["judge_requests"], 4);
+
+    let o = run(h.path(), &["bundle", "--input", "x", "--dry-run", "--judge", "--doc", "REPO.md"], &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let text = stdout(&o);
+    assert!(text.starts_with("dry run: no request was sent"), "{text}");
+    assert!(text.contains("judge requests: 1"), "{text}");
+    let o = run(h.path(), &["bundle", "--input", "x", "--dry-run", "--format", "markdown"], &env, None);
+    assert!(stdout(&o).contains("## Estimate"));
+    assert!(server.requests().is_empty() && judge.requests().is_empty());
+}
+
+#[test]
+fn cache_replays_identical_requests_and_seed_is_sent() {
+    let h = home();
+    let cache = h.path().join("cache");
+    let server = MockServer::start(vec![ok_candidate("Parse the rows.")]);
+    let env = [("PROOMPT_BASE_URL", server.base_url.as_str())];
+    let cache_arg = cache.to_str().unwrap();
+    let args = ["generate", "--input", "parse rows", "--seed", "7", "--cache", cache_arg, "--format", "json"];
+    for _ in 0..2 {
+        let o = run(h.path(), &args, &env, None);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        assert_eq!(json(&o)["artifacts"][0]["content"], "Parse the rows.");
+    }
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 1, "second run must be served from the cache");
+    assert_eq!(reqs[0].json()["seed"], 7);
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
+
+    // A different request misses the cache and reaches the (now exhausted) server.
+    let o = run(h.path(), &["generate", "--input", "other", "--cache", cache_arg], &env, None);
+    assert_eq!(o.status.code(), Some(5));
+    // A corrupt entry is a miss, not an error.
+    for e in std::fs::read_dir(&cache).unwrap() {
+        std::fs::write(e.unwrap().path(), "not json").unwrap();
+    }
+    let o = run(h.path(), &args, &env, None);
+    assert_eq!(o.status.code(), Some(5));
 }

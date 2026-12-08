@@ -9,7 +9,8 @@ use serde::Serialize;
 use crate::config::Controls;
 use crate::error::{Error, Result};
 use crate::judge::{self, Judgement};
-use crate::optimizer::{Artifact, ArtifactRole, ReasoningReport, RequestRecord, StopReason, UsageSummary};
+use crate::optimizer::{Artifact, ArtifactRole, Estimate, ReasoningReport, RequestRecord, StopReason, UsageSummary};
+use crate::search::Attempt;
 use crate::tokens::{CountKind, TokenCount};
 use crate::validation::{InstructionType, ValidationReport};
 
@@ -90,6 +91,14 @@ pub struct Report {
     pub history_entry: Option<String>,
     /// Jev judgement of the primary instruction, when requested.
     pub judgement: Option<Judgement>,
+    /// Stable hash of the primary instruction (see [`crate::hash`]).
+    pub prompt_hash: Option<String>,
+    /// Distinct model names reported by the generator endpoint, in order of first use.
+    pub reported_models: Vec<String>,
+    /// Judge-guided search attempts (`--candidates`, `refine` or `reflect` with `--judge`).
+    pub search: Vec<Attempt>,
+    /// Worst-case estimate (`--dry-run`); no request was sent.
+    pub estimate: Option<Estimate>,
     pub error: Option<ErrorInfo>,
 }
 
@@ -117,6 +126,10 @@ impl Report {
             files: Vec::new(),
             history_entry: None,
             judgement: None,
+            prompt_hash: None,
+            reported_models: Vec::new(),
+            search: Vec::new(),
+            estimate: None,
             error: None,
         }
     }
@@ -202,7 +215,41 @@ pub fn judgement_lines(j: &Judgement) -> Vec<String> {
     lines
 }
 
+/// Human-readable dry-run estimate lines.
+pub fn estimate_lines(e: &Estimate) -> Vec<String> {
+    vec![
+        "dry run: no request was sent".into(),
+        format!("optimization runs: {}", e.optimization_runs),
+        format!("generator requests: at most {}", e.max_requests),
+        format!("first request input: ~{} tokens (estimated)", e.first_request_input_tokens),
+        format!("output per request: at most {} tokens", e.max_output_tokens_per_request),
+        format!("worst case: ~{} tokens (estimated)", e.worst_case_tokens),
+        format!("judge requests: {}", e.judge_requests),
+        format!("note: {}", e.note),
+    ]
+}
+
+/// Human-readable search attempt lines.
+pub fn search_lines(attempts: &[Attempt]) -> Vec<String> {
+    attempts
+        .iter()
+        .map(|a| {
+            let stage = match a.stage {
+                crate::search::Stage::Candidate => "candidate",
+                crate::search::Stage::Round => "round",
+            };
+            let quality = a.quality.map_or("unjudged".to_string(), |q| format!("quality {q:.2}"));
+            let status = if a.valid { "valid" } else { "invalid" };
+            let selected = if a.selected { " [selected]" } else { "" };
+            format!("{stage} {}: {status}, {quality}, {} finding(s){selected}", a.index, a.findings)
+        })
+        .collect()
+}
+
 fn render_text(r: &Report) -> String {
+    if let Some(e) = &r.estimate {
+        return estimate_lines(e).into_iter().map(|l| l + "\n").collect();
+    }
     if r.command == "validate" || r.command == "evaluate" {
         let mut out = String::new();
         if let Some(v) = &r.validation {
@@ -254,6 +301,9 @@ fn render_markdown(r: &Report) -> String {
         if let Some(t) = &r.estimated_prompt_tokens {
             s.push_str(&format!("- tokens: {}\n", count_str(t)));
         }
+        if let Some(h) = &r.prompt_hash {
+            s.push_str(&format!("- hash: {h}\n"));
+        }
         s.push('\n');
     }
     if !r.files.is_empty() {
@@ -268,6 +318,20 @@ fn render_markdown(r: &Report) -> String {
             }
             s.push('\n');
         }
+    }
+    if let Some(e) = &r.estimate {
+        s.push_str("## Estimate\n\n");
+        for l in estimate_lines(e) {
+            s.push_str(&format!("- {l}\n"));
+        }
+        s.push('\n');
+    }
+    if !r.search.is_empty() {
+        s.push_str("## Search\n\n");
+        for l in search_lines(&r.search) {
+            s.push_str(&format!("- {l}\n"));
+        }
+        s.push('\n');
     }
     if let Some(j) = &r.judgement {
         s.push_str("## Judgement\n\n");

@@ -199,6 +199,46 @@ fn prompt_request(req: &BundleRequest, docs: &[Artifact]) -> OptimizeRequest {
     r
 }
 
+/// Worst-case estimate for [`run`]: every document needs [`DOC_ATTEMPTS`] requests, each document
+/// is as long as the output allowance, and the prompt run uses all its iterations.
+pub fn estimate(cfg: &Config, req: &BundleRequest) -> optimizer::Estimate {
+    let max_output = effective_max_output(cfg, &mut Vec::new());
+    let out = u64::from(max_output);
+    let mut worst: u64 = 0;
+    let mut first = None;
+    for (i, spec) in req.docs.iter().enumerate() {
+        let base = estimate_messages(&[
+            ChatMessage::system(doc_system_prompt(cfg, spec, &req.docs)),
+            ChatMessage::user(doc_user_message(req, &[])),
+        ])
+        .saturating_add(out.saturating_mul(i as u64));
+        first.get_or_insert(base);
+        let retry = base.saturating_add(2 * out).saturating_add(64);
+        worst = worst
+            .saturating_add(base.saturating_add(out))
+            .saturating_add(retry.saturating_mul(u64::from(DOC_ATTEMPTS - 1)));
+    }
+    let placeholders: Vec<Artifact> = req
+        .docs
+        .iter()
+        .map(|d| Artifact { name: d.name.clone(), role: ArtifactRole::Auxiliary, content: String::new() })
+        .collect();
+    let prompt = optimizer::estimate(cfg, &prompt_request(req, &placeholders));
+    let docs_input = out.saturating_mul(req.docs.len() as u64);
+    let prompt_worst =
+        prompt.worst_case_tokens.saturating_add(docs_input.saturating_mul(u64::from(cfg.limits.max_iterations)));
+    let total = worst.saturating_add(prompt_worst);
+    optimizer::Estimate {
+        optimization_runs: 1,
+        max_requests: (req.docs.len() as u32).saturating_mul(DOC_ATTEMPTS).saturating_add(cfg.limits.max_iterations),
+        first_request_input_tokens: first.unwrap_or(prompt.first_request_input_tokens),
+        max_output_tokens_per_request: max_output,
+        worst_case_tokens: cfg.limits.total_token_budget.map_or(total, |b| total.min(b)),
+        judge_requests: 0,
+        note: optimizer::ESTIMATE_NOTE,
+    }
+}
+
 fn dedup(mut items: Vec<String>) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     items.retain(|w| seen.insert(w.clone()));

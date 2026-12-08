@@ -42,6 +42,9 @@ pub struct IndexEntry {
     pub valid: Option<bool>,
     pub char_count: Option<usize>,
     pub error_code: Option<String>,
+    /// Stable hash of the primary prompt; absent in entries written before it was recorded.
+    #[serde(default)]
+    pub prompt_hash: Option<String>,
     /// First characters of the primary prompt, or of the input when no prompt was produced.
     pub preview: String,
 }
@@ -160,6 +163,7 @@ fn record_at(dir: &Path, report: &Report, input: &str, context_files: &[String],
         valid: report.validation.as_ref().map(|v| v.valid),
         char_count: report.validation.as_ref().map(|v| v.char_count),
         error_code: report.error.as_ref().map(|e| e.code.to_string()),
+        prompt_hash: report.prompt_hash.clone(),
         preview: preview(primary.map_or(input, |a| a.content.as_str())),
     };
     let line = serde_json::to_string(&entry).map_err(|e| Error::Output(format!("history: {e}")))? + "\n";
