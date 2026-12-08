@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use common::{chat_body, closed_port_url, ok_candidate, MockResponse, MockServer};
+use common::{candidate, chat_body, closed_port_url, ok_candidate, MockResponse, MockServer};
 
 const SYNTHETIC_KEY: &str = "sk-synthetic-cli-key-1234";
 
@@ -495,6 +495,8 @@ fn history_records_runs_and_lists_them() {
     assert_eq!(entries[0]["status"], "ok");
     assert_eq!(entries[1]["status"], "error");
     assert_eq!(entries[1]["error_code"], "malformed_response");
+    assert!(entries[0]["prompt_hash"].as_str().unwrap().starts_with("fnv1a64:"));
+    assert!(entries[1]["prompt_hash"].is_null());
 
     let o = run(h.path(), &["history", "--history", hist_s, "list", "--type", "goal"], &[], None);
     assert_eq!(stdout(&o).lines().count(), 1);
@@ -1014,6 +1016,8 @@ fn cache_replays_identical_requests_and_seed_is_sent() {
     let reqs = server.requests();
     assert_eq!(reqs.len(), 1, "second run must be served from the cache");
     assert_eq!(reqs[0].json()["seed"], 7);
+    let o = run(h.path(), &args, &env, None);
+    assert_eq!(json(&o)["seed"], 7);
     assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
 
     // A different request misses the cache and reaches the (now exhausted) server.
@@ -1251,4 +1255,49 @@ fn batch_runs_items_and_reports_each_result() {
     assert_eq!(o.status.code(), Some(6));
     let o = run(h.path(), &["batch"], &[], Some("# nothing\n"));
     assert_eq!(o.status.code(), Some(4));
+}
+
+#[test]
+fn search_stops_on_budget_failures_and_missing_judgements() {
+    let h = home();
+    let big = || MockResponse::ok(chat_body(&candidate("Do the task."), Some((4900, 90, 4990))));
+    let judged = |gen: &MockServer, judge: &MockServer, extra: &[&str]| {
+        let env = [("PROOMPT_BASE_URL", gen.base_url.as_str()), ("PROOMPT_JUDGE_BASE_URL", judge.base_url.as_str())];
+        let args = ["generate", "--input", "parse rows", "--judge", "--max-iterations", "1", "--format", "json"];
+        run(h.path(), &[&args[..], extra].concat(), &env, None)
+    };
+    let budget = ["--total-token-budget", "5000"];
+
+    // The first candidate spends the shared budget: no further candidates or rounds are attempted.
+    for (extra, warning) in [
+        (&["--candidates", "3"][..], "token budget exhausted; stopped after 1 candidate(s)"),
+        (&["--strategy", "reflect", "--rounds", "2"][..], "judge findings were not addressed"),
+    ] {
+        let (gen, judge) = (MockServer::start(vec![big()]), MockServer::start(vec![jev(0.3, 0.2, "natural", 1.0)]));
+        let o = judged(&gen, &judge, &[extra, &budget[..]].concat());
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        let v = json(&o);
+        assert!(v["warnings"].to_string().contains(warning), "{extra:?}: {}", v["warnings"]);
+        assert_eq!(gen.requests().len(), 1);
+    }
+
+    // An invalid first candidate is replaced; a later, lower-quality candidate does not displace the best.
+    let gen = MockServer::start(vec![ok_candidate(""), ok_candidate("First valid."), ok_candidate("Second.")]);
+    let judge = MockServer::start(vec![jev(0.8, 0.1, "natural", 2.0), jev(0.4, 0.2, "natural", 1.0)]);
+    let o = judged(&gen, &judge, &["--candidates", "3"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(json(&o)["artifacts"][0]["content"], "First valid.");
+
+    // A failing judge leaves nothing to improve on.
+    let (gen, judge) = (MockServer::start(vec![ok_candidate("Do the task.")]), MockServer::start(vec![]));
+    let o = judged(&gen, &judge, &["--strategy", "reflect", "--rounds", "2"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let w = json(&o)["warnings"].to_string();
+    assert!(w.contains("judge failed") && w.contains("improvement rounds skipped"), "{w}");
+
+    // Provider failures are not retried as further candidates.
+    let (gen, judge) = (MockServer::start(vec![]), MockServer::start(vec![]));
+    let o = judged(&gen, &judge, &["--candidates", "2"]);
+    assert_eq!(o.status.code(), Some(5), "{}", stderr(&o));
+    assert_eq!(gen.requests().len(), 1);
 }

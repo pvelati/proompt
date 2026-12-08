@@ -28,7 +28,13 @@ configure.
   every result. If a candidate is invalid, it requests a correction when the iteration and token budgets
   allow it. Otherwise it fails with exit code 6 and never returns an invalid instruction as if it succeeded.
 - Optimization controls: reasoning, verbosity, investigation depth, objective, and strategy
-  (`single` or `refine`).
+  (`single`, `refine`, or judge-driven `reflect`), plus `--preset light|medium|heavy` defaults.
+- Search (with `--judge`): `--candidates N` generates up to five stylistic variants and keeps the one the
+  judge scores highest. `--strategy reflect --rounds N` feeds the judge findings back for up to N rounds
+  and stops as soon as quality stops improving. The report's `search` array lists every attempt.
+- Reproducibility and cost: `--dry-run` prints a worst-case request and token estimate without sending
+  anything. `--seed N` requests reproducible sampling. `--cache DIR` replays identical requests from disk.
+  Reports carry a `prompt_hash` and the `reported_models` the endpoint answered with.
 - Token management: limits on input tokens, output tokens per request, and a total budget, plus an
   iteration limit. Every count is labelled `reported` (by the provider), `estimated`, `mixed`, `partial`,
   or `unavailable`.
@@ -38,6 +44,12 @@ configure.
 - `validate`: an offline check of an instruction (length, `/goal` prefix, NUL characters).
 - `evaluate`: `validate` plus a quality score from the optional [Jev judge](#jev-judge-optional), with a
   `--min-quality` gate for CI. `--judge` on `generate`/`optimize`/`bundle` attaches the same judgement.
+- `bench`: benchmarks the optimizer on a suite of synthetic tasks, with offline assertions, optional judge
+  scores, baselines, drift detection, JUnit output, and CI gates. It never executes the generated
+  instructions. See [docs/BENCHMARK.md](docs/BENCHMARK.md).
+- `compare`: asks the judge which of two instructions is better, in both orders to expose position bias.
+- `calibrate`: measures how well judge scores agree with your own good/bad labels.
+- `batch`: runs many commands from JSON Lines and prints one JSON result per line.
 - `models`: shows the built-in Qwen4-35B-A3B profile, including where each capability value came from.
   `--check` asks the endpoint which models it serves.
 - `config show|path|init`: inspect configuration or create a safe initial file.
@@ -114,6 +126,24 @@ proompt bundle --input "Build a Rust CLI that ..." --doc REPO.md \
 
 # Quality gate with the Jev judge (needs the [judge] setup below)
 proompt evaluate --type goal --path PROMPT.txt --min-quality 0.75 --github-annotations
+
+# Search: three candidates, then up to three judge-driven improvement rounds
+proompt generate --input "..." --judge --candidates 3 --strategy reflect --rounds 3
+
+# Estimate the worst-case cost first; record and replay requests for reproducible reruns
+proompt generate --input "..." --preset heavy --dry-run
+proompt generate --input "..." --seed 42 --cache .proompt/cache
+
+# Benchmark the optimizer and gate on a stored baseline (instructions are never executed)
+proompt bench --judge --report bench.json
+proompt bench --baseline bench.json --max-drop 0.05 --junit bench.xml
+
+# Judge tooling: A/B two instructions, and check the judge against your own labels
+proompt compare --type system old/SYSTEM.md new/SYSTEM.md --fail-on-regression
+proompt calibrate --labels labels.jsonl --min-quality 0.7
+
+# Many requests in one process call (JSON Lines in, JSON Lines out)
+printf '%s\n' '{"id":"a","args":["validate","--input","Do it."]}' | proompt batch
 
 # The same options from a YAML or JSON file instead of flags
 proompt generate --config run.yaml --input "..."
@@ -246,10 +276,13 @@ Uses:
 - `proompt evaluate` validates locally and then asks the judge. It exits 6 if validation fails or
   `quality < --min-quality` (default 0.7). It accepts the same inputs as `validate` (`--input`, `--path`,
   `--input-format json`, `--github-annotations`). A judge failure exits 5.
-- `--judge` on `generate`/`optimize`/`bundle` adds a `judgement` to the report. With `--strategy refine`,
-  `generate`/`optimize` pass the findings back to the generator for one more round, within the remaining
-  `--max-iterations` and token budget, and keep whichever valid prompt scores higher. A judge failure
-  there is only a warning.
+- `--judge` on `generate`/`optimize`/`bundle` adds a `judgement` to the report. On `generate`/`optimize`
+  it also enables search: `--candidates N` keeps the highest-scoring of N variants, `--strategy refine`
+  passes the findings back for one round, and `--strategy reflect` passes the findings back to the generator for up to `--rounds` rounds (default 3),
+  keeping the best valid prompt. Each run gets its own `--max-iterations`; all of them share one
+  `--total-token-budget`. A judge failure there is only a warning.
+- `compare` and `calibrate` use the judge to A/B two instructions and to check it against your labels;
+  see [docs/BENCHMARK.md](docs/BENCHMARK.md#related-commands).
 
 Setup: the default endpoint is TypeSafe's cloud API (`https://api.typesafe.ai/v1`, model `jev-latest`).
 **The instruction text is sent to that service**, so it is refused unless you opt in:
@@ -268,7 +301,8 @@ needs neither, which the tests use with a mock server.
 ## CI integration
 
 `validate` is fully offline and suitable for CI. `evaluate` adds an opt-in quality gate that needs the
-TypeSafe API key as a CI secret. See [docs/CI.md](docs/CI.md). Tests against a real LLM
+TypeSafe API key as a CI secret. `bench` can run in CI from a `--cache` recorded locally, with JUnit output
+and gates. See [docs/CI.md](docs/CI.md). Tests against a real LLM
 endpoint are manual and local only (`tests/live.rs`, ignored by default).
 
 ## Local endpoint examples
@@ -305,7 +339,9 @@ echo '{"input":"Write a prompt for reviewing a diff","context":[{"name":"rules.m
   with `error.code`, `error.message`, and `error.exit_code`). Usage errors from argument parsing (exit 2)
   are printed by the argument parser as text.
 - The schema is versioned (`schema_version: "1"`); see [docs/JSON_SCHEMA.md](docs/JSON_SCHEMA.md).
-- Proompt never runs external tools or commands.
+- Proompt never runs external tools or commands. (`batch` only re-runs the `proompt` executable itself.)
+- `batch` reads `{"id", "args"}` lines and prints `{"id", "line", "exit_code", "report", "stderr"}` per item,
+  where `report` is that command's JSON report. It exits with the code of the first failing item.
 
 ## Security considerations
 
@@ -330,7 +366,8 @@ See [SECURITY.md](SECURITY.md).
   capability (native reasoning control, context window, maximum output, structured output, quantization)
   is reported as `unknown` unless you configure it. Configured values are reported as `configured`, never
   `verified`. Quantization is never inferred from model names.
-- **The Qwen-specific guidance consists of general heuristics** and has not been benchmarked. Proompt makes
+- **The Qwen-specific guidance consists of general heuristics** and has not been benchmarked against a live
+  model. `bench` measures instruction properties, not how well the target model follows them. Proompt makes
   no claims of measured improvement.
 - **Reasoning control is applied only as prompt guidance** and is always reported as `enforced: false`.
   No provider-specific reasoning parameters are sent.

@@ -71,6 +71,11 @@ listed here is always present, and absent values are `null`.
 | `files`                   | FileValidation[]           | per-file results of `validate --path` (otherwise empty)       |
 | `history_entry`           | string \| null             | history entry directory, when history is enabled             |
 | `judgement`               | Judgement \| null          | Jev judgement of the primary prompt (`evaluate`, `--judge`)   |
+| `prompt_hash`             | string \| null             | `fnv1a64:<16 hex>` hash of the primary prompt                 |
+| `reported_models`         | string[]                   | distinct model names the endpoint reported, in order          |
+| `seed`                    | int \| null                | sampling seed sent to the generator (`--seed`)                |
+| `search`                  | Attempt[]                  | every candidate and round when the judge drives a search      |
+| `estimate`                | Estimate \| null           | worst-case cost (`--dry-run` only)                            |
 | `error`                   | Error \| null              | set when `status` is `error`                                  |
 
 **Artifact**: `{ "name": "PROMPT.txt", "role": "primary" | "auxiliary", "content": "..." }`
@@ -144,6 +149,23 @@ and `padding`. For the last two, `pass_probability` is already inverted (the pro
 absent). `quality` is the mean `pass_probability`. `overall.label` is one of `unusable`, `poor`, `adequate`,
 `good`, `excellent`. `uncertain` names answers whose confidence is below `--min-confidence`.
 
+**Attempt** (one optimization run in a search):
+
+```json
+{ "stage": "candidate" | "round", "index": 1, "variant": "..." | null, "valid": true,
+  "quality": 0.82 | null, "findings": 2, "prompt_hash": "fnv1a64:..." | null, "selected": false,
+  "error": "..." | null }
+```
+
+Exactly one attempt has `selected: true` when a valid instruction is returned.
+
+**Estimate** (`--dry-run`; nothing is sent, `status` is `ok`, `artifacts` and `requests` are empty):
+
+```json
+{ "optimization_runs": 1, "max_requests": 3, "first_request_input_tokens": 602,
+  "max_output_tokens_per_request": 2048, "worst_case_tokens": 12558, "judge_requests": 0, "note": "..." }
+```
+
 **bundle**: `instruction_type` is `goal`; `artifacts` lists `PROMPT.txt` (primary) and then each document
 (auxiliary) in generation order; `requests` covers the document requests (`purpose: "document"`) followed by
 the prompt requests.
@@ -156,6 +178,99 @@ reported in `files`; `error.message` lists the invalid files.
 
 `validate` and `evaluate` make no generator requests. Its `usage`, `reasoning`, and `stop_reason` are `null`, and `requests` is
 empty.
+
+## `bench`
+
+```json
+{
+  "schema_version": "1", "proompt_version": "0.1.0", "command": "bench",
+  "status": "passed" | "failed" | "dry-run",
+  "suite": { "name": "builtin:default" | "path/to/suite.jsonl", "hash": "fnv1a64:...", "cases": 10 },
+  "generator_model": "...", "target_model": "qwen4-35b-a3b", "reported_models": ["..."],
+  "controls": Controls, "judge": false,
+  "summary": { "cases": 10, "runs": 10, "passed": 8, "pass_rate": 0.8, "valid_rate": 1.0,
+               "mean_quality": 0.81 | null, "mean_chars": 312.4 | null, "requests": 14, "budget_used": 23000 },
+  "runs": [ CaseRun ],
+  "baseline": Comparison | null,
+  "gate_failures": ["pass rate 0.800 is below --fail-under 0.900"],
+  "estimate": Estimate | null,
+  "warnings": []
+}
+```
+
+`status` is `failed` only when a gate failed (exit 6). With `--dry-run`, `summary` is zeroed, `runs` is
+empty, and `estimate` is set.
+
+**CaseRun**:
+
+```json
+{ "case": "goal-cli-flag", "type": "goal", "mode": "generate" | "optimize", "repeat": 1,
+  "valid": true, "passed": true, "quality": 0.84 | null, "chars": 210 | null,
+  "prompt_hash": "fnv1a64:..." | null, "requests": 1, "budget_used": 1500,
+  "assertions": [{ "assertion": "contains \"dry-run\"", "status": "passed" | "failed" | "skipped", "detail": null }],
+  "error": "..." | null, "reported_models": ["..."] }
+```
+
+**Comparison** (`--baseline`):
+
+```json
+{ "baseline_pass_rate": 0.9, "pass_rate_delta": -0.1, "quality_delta": -0.02 | null,
+  "regressed_cases": ["..."], "improved_cases": [], "suite_changed": false, "model_drift": "..." | null }
+```
+
+`--junit FILE` writes one `<testcase>` per run; a failed run gets a `<failure>` naming the failed assertions or the error.
+
+## `compare`
+
+```json
+{
+  "schema_version": "1", "proompt_version": "0.1.0", "command": "compare", "status": "ok" | "failed",
+  "instruction_type": "system",
+  "baseline": { "path": "old.md", "validation": Validation },
+  "candidate": { "path": "new.md", "validation": Validation },
+  "verdict": "baseline" | "candidate" | "tie" | "inconsistent",
+  "regression": false,
+  "pairwise": {
+    "model": "jev-...",
+    "a_first": { "preferred": "a" | "b" | "tie", "confidence": 0.9 },
+    "b_first": { "preferred": "a" | "b" | "tie", "confidence": 0.8 },
+    "consistent": true, "winner": "a" | "b" | "tie" | null, "confidence": 0.85
+  }
+}
+```
+
+`a` is the baseline and `b` the candidate in both orders. `status` is `failed` (exit 6) only with
+`--fail-on-regression`.
+
+## `calibrate`
+
+```json
+{
+  "schema_version": "1", "proompt_version": "0.1.0", "command": "calibrate", "status": "ok",
+  "labels": "labels.jsonl", "judge_model": "jev-latest",
+  "metrics": {
+    "samples": 40, "good": 20, "bad": 20, "threshold": 0.7,
+    "confusion": { "true_good": 17, "false_good": 4, "true_bad": 16, "false_bad": 3 },
+    "accuracy": 0.825, "precision": 0.81, "recall": 0.85, "f1": 0.83, "kappa": 0.65, "auc": 0.9,
+    "best_threshold": { "threshold": 0.66, "kappa": 0.7 } | null,
+    "mean_quality_good": 0.82, "mean_quality_bad": 0.55
+  },
+  "samples": [{ "id": "line-1", "label": "good" | "bad", "quality": 0.8 }]
+}
+```
+
+Metrics that are undefined for the data (for example `kappa` with only one label class) are `null`.
+
+## `batch`
+
+`batch` always prints JSON Lines, one object per input item:
+
+```json
+{ "id": "a" | null, "line": 1, "exit_code": 0, "report": { ... } | null, "stderr": "..." }
+```
+
+`report` is the item's own JSON report (as if run with `--format json`), or `null` when the item could not
+be run or printed no JSON. The process exits with the first non-zero item exit code, or 0.
 
 ## `models`
 
@@ -186,7 +301,8 @@ empty.
   "entries": [
     { "id": "20260101T120000Z-0000", "timestamp": "2026-01-01T12:00:00Z", "command": "generate",
       "status": "ok" | "error", "instruction_type": "goal" | null, "valid": true | false | null,
-      "char_count": 42 | null, "error_code": "..." | null, "preview": "first 120 characters" }
+      "char_count": 42 | null, "error_code": "..." | null, "preview": "first 120 characters",
+      "prompt_hash": "fnv1a64:..." | null }
   ],
   "skipped_lines": 0
 }

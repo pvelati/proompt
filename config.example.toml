@@ -33,7 +33,7 @@ reasoning = "auto"      # off | low | medium | high | auto
 verbosity = "concise"   # minimal | concise | normal | detailed
 depth = "standard"      # shallow | standard | deep
 objective = "balanced"  # quality | balanced | tokens
-strategy = "single"     # single | refine
+strategy = "single"     # single | refine | reflect (reflect needs --judge)
 
 [limits]
 max_prompt_chars = 499

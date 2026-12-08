@@ -675,6 +675,7 @@ fn prepare_run(cli: &Cli, r: &RunArgs, diag: &Diag) -> Result<Prepared> {
 fn fill_report(report: &mut Report, cfg: &Config, outcome: Outcome) -> Option<Error> {
     report.target_model = Some(cfg.target.id.clone());
     report.generator_model = Some(cfg.provider.generator_model.clone());
+    report.seed = cfg.provider.seed;
     report.validation = outcome.validation;
     report.controls = Some(cfg.controls);
     report.reasoning = Some(outcome.reasoning);

@@ -142,6 +142,7 @@ fn record_at(dir: &Path, report: &Report, input: &str, context_files: &[String],
         "generator_model": report.generator_model,
         "target_model": report.target_model,
         "controls": report.controls,
+        "seed": report.seed,
     });
     write_file_safely(&entry_dir.join(REQUEST_FILE), &crate::output::to_json(&request)?, false)?;
     write_file_safely(&entry_dir.join(REPORT_FILE), &crate::output::to_json(report)?, false)?;

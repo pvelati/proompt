@@ -93,6 +93,8 @@ pub struct Report {
     pub judgement: Option<Judgement>,
     /// Stable hash of the primary instruction (see [`crate::hash`]).
     pub prompt_hash: Option<String>,
+    /// Sampling seed sent to the generator, when configured.
+    pub seed: Option<u64>,
     /// Distinct model names reported by the generator endpoint, in order of first use.
     pub reported_models: Vec<String>,
     /// Judge-guided search attempts (`--candidates`, `refine` or `reflect` with `--judge`).
@@ -127,6 +129,7 @@ impl Report {
             history_entry: None,
             judgement: None,
             prompt_hash: None,
+            seed: None,
             reported_models: Vec::new(),
             search: Vec::new(),
             estimate: None,

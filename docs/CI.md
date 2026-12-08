@@ -92,6 +92,32 @@ exit "$status"
 - Do not run it on `pull_request` workflows from forks: secrets are not available there, by design.
 - This repository's own CI never calls Jev or any LLM endpoint.
 
+## Benchmarks in CI
+
+`proompt bench` checks the optimizer on a suite (see [BENCHMARK.md](BENCHMARK.md)). It needs a generator
+endpoint, so the hosted runner cannot run it live. Record locally and replay in CI instead:
+
+```sh
+# Locally, against your own endpoint: record every request and response, and store a baseline.
+proompt bench --suite benchmarks/default.jsonl --seed 42 --cache benchmarks/cache --report benchmarks/baseline.json
+```
+
+```yaml
+      - name: Benchmark (replayed from the committed cache; no endpoint is contacted)
+        run: |
+          proompt bench --suite benchmarks/default.jsonl --seed 42 --cache benchmarks/cache \
+            --baseline benchmarks/baseline.json --max-drop 0.05 --fail-under 0.8 \
+            --junit bench.xml --github-annotations --format json > bench.json
+```
+
+- A replay matches requests byte for byte, including the endpoint URL and model. Use the same
+  configuration and suite. Any change to the meta-prompt or suite produces new requests, which then need
+  a live endpoint: run it locally, then commit the updated cache and baseline.
+- Exit `6` only when a gate (`--fail-under`, `--max-drop`) fails; failed runs become `::warning`
+  annotations, gate failures become `::error` annotations.
+- `--dry-run` prints the worst-case request and token count without sending anything.
+- The cache holds request and response bodies, never credentials. Review it before committing.
+
 ## Generation and optimization in CI (self-hosted only)
 
 Use this only on infrastructure you control, with an endpoint on the runner's loopback interface (Proompt

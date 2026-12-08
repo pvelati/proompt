@@ -24,8 +24,24 @@ All notable changes to this project are documented here. The format follows
   require `allow_remote = true`. Reports gain a `judgement` field.
 - Configuration files may be YAML (`.yaml`/`.yml`) or JSON (`.json`) as well as TOML, with the same schema.
 - Licensed under Apache-2.0.
+- Search with the judge: `--candidates N` (stylistic variants, best judged wins) and
+  `--strategy reflect --rounds N` (judge findings fed back until quality stops improving). Reports gain a
+  `search` array.
+- `--preset light|medium|heavy`, `--dry-run` cost estimates (`estimate` field), `--seed`, and a
+  request/response `--cache DIR` for reproducible replays.
+- Reports gain `prompt_hash`, `reported_models` and `seed`; history index entries gain `prompt_hash`.
+- `bench` command: benchmarks the optimizer on a JSON Lines suite (built-in synthetic suite included) with
+  offline assertions, optional judge scores, `--repeats`, baselines with regression and model-drift
+  detection, `--fail-under`/`--max-drop` gates, JUnit XML, and GitHub annotations. Instructions are never
+  executed. See `docs/BENCHMARK.md`.
+- `compare` (pairwise judge preference in both orders, to expose position bias), `calibrate` (judge
+  agreement with human labels: accuracy, F1, kappa, AUC, best threshold), and `batch` (JSON Lines of
+  commands in, JSON Lines of results out).
 
 ### Changed
+
+- `--max-iterations` now limits each optimization run; search candidates and rounds are separate runs
+  that share `--total-token-budget`.
 
 - CI enforces at least 95% line coverage (`cargo llvm-cov`).
 - Minimum supported Rust version is now 1.89 (required by the YAML parser).
