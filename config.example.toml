@@ -1,0 +1,40 @@
+# Proompt example configuration.
+# Copy to $XDG_CONFIG_HOME/proompt/config.toml (or ~/.config/proompt/config.toml).
+# Never put API keys in this file. Set PROOMPT_API_KEY in the environment instead.
+
+[provider]
+# OpenAI-compatible endpoint. Defaults to a local Ollama server.
+# llama.cpp server: "http://127.0.0.1:8080/v1"
+# LM Studio:        "http://127.0.0.1:1234/v1"
+# vLLM:             "http://127.0.0.1:8000/v1"
+base_url = "http://127.0.0.1:11434/v1"
+# Model that generates the optimized instructions.
+generator_model = "qwen4-35b-a3b"
+timeout_secs = 120
+temperature = 0.2
+# Non-loopback endpoints are refused unless explicitly allowed.
+allow_remote = false
+
+[target]
+# The single built-in target profile is Qwen4-35B-A3B.
+# Capabilities stay "unknown" unless you configure them here.
+provider_model = "qwen4-35b-a3b"
+# native_reasoning_control = true
+# context_window = 32768
+# max_output_tokens = 8192
+# structured_output = true
+# quantization = "Q4"
+
+[optimization]
+reasoning = "auto"      # off | low | medium | high | auto
+verbosity = "concise"   # minimal | concise | normal | detailed
+depth = "standard"      # shallow | standard | deep
+objective = "balanced"  # quality | balanced | tokens
+strategy = "single"     # single | refine
+
+[limits]
+max_prompt_chars = 499
+max_output_tokens = 2048
+max_iterations = 2      # 1..=5 LLM requests, including corrections
+# max_input_tokens = 8000
+# total_token_budget = 20000

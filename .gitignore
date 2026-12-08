@@ -1,0 +1,30 @@
+# Rust build outputs
+/target/
+**/*.rs.bk
+
+# Nix build outputs
+/result
+/result-*
+
+# Local configuration (may contain credentials)
+/config.toml
+*.local.toml
+.env
+.env.*
+
+# Generated prompts and local test artifacts
+/out/
+/output/
+/prompts/
+*.tmp
+*.proompt-tmp*
+
+# Editor and OS state
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+.direnv/
+
+# Keep lockfiles tracked: Cargo.lock and flake.lock are committed.

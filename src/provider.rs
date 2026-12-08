@@ -1,0 +1,325 @@
+//! Generic OpenAI-compatible chat-completions provider.
+//!
+//! Security properties:
+//! - Non-loopback endpoints are refused unless `allow_remote` is set.
+//! - API keys are never sent over plain HTTP to non-loopback hosts.
+//! - Environment proxies and redirects are disabled, so data is only sent
+//!   to the configured endpoint.
+//! - Response bodies are size-limited.
+
+use std::io::Read;
+use std::time::Duration;
+
+use reqwest::blocking::{Client, RequestBuilder, Response};
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+
+use crate::config::{is_loopback, ProviderConfig, ENV_API_KEY};
+use crate::error::{Error, Result};
+
+const MAX_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_ERROR_SNIPPET: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChatMessage {
+    pub role: &'static str,
+    pub content: String,
+}
+
+impl ChatMessage {
+    pub fn system(content: impl Into<String>) -> Self {
+        Self { role: "system", content: content.into() }
+    }
+    pub fn user(content: impl Into<String>) -> Self {
+        Self { role: "user", content: content.into() }
+    }
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self { role: "assistant", content: content.into() }
+    }
+}
+
+/// Provider-reported token usage. Every field is optional because
+/// OpenAI-compatible servers differ in what they report.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub prompt_tokens: Option<u64>,
+    pub completion_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatResponse {
+    pub content: String,
+    pub usage: Option<Usage>,
+}
+
+#[derive(Serialize)]
+struct ChatRequestBody<'a> {
+    model: &'a str,
+    messages: &'a [ChatMessage],
+    max_tokens: u32,
+    temperature: f32,
+    stream: bool,
+}
+
+#[derive(Deserialize)]
+struct RawChatResponse {
+    choices: Vec<RawChoice>,
+    #[serde(default)]
+    usage: Option<RawUsage>,
+}
+
+#[derive(Deserialize)]
+struct RawChoice {
+    message: RawMessage,
+}
+
+#[derive(Deserialize)]
+struct RawMessage {
+    #[serde(default)]
+    content: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawUsage {
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    total_tokens: Option<u64>,
+    #[serde(default)]
+    completion_tokens_details: Option<RawCompletionDetails>,
+}
+
+#[derive(Deserialize)]
+struct RawCompletionDetails {
+    reasoning_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct RawModelList {
+    data: Vec<RawModel>,
+}
+
+#[derive(Deserialize)]
+struct RawModel {
+    id: String,
+}
+
+/// Check that the endpoint may be used under the configured policy.
+pub fn check_endpoint_policy(cfg: &ProviderConfig) -> Result<()> {
+    let local = is_loopback(&cfg.base_url);
+    if !local && !cfg.allow_remote {
+        return Err(Error::Config(format!(
+            "refusing to send data to non-loopback endpoint {}; set provider.allow_remote = true to permit it",
+            display_url(&cfg.base_url)
+        )));
+    }
+    if !local && cfg.base_url.scheme() == "http" && cfg.api_key.is_some() {
+        return Err(Error::Config(format!(
+            "refusing to send {ENV_API_KEY} over unencrypted HTTP to a non-loopback endpoint"
+        )));
+    }
+    Ok(())
+}
+
+/// Scheme, host and port only, for diagnostics.
+pub fn display_url(url: &Url) -> String {
+    let host = url.host_str().unwrap_or("");
+    match url.port() {
+        Some(p) => format!("{}://{}:{}", url.scheme(), host, p),
+        None => format!("{}://{}", url.scheme(), host),
+    }
+}
+
+pub struct HttpProvider {
+    client: Client,
+    cfg: ProviderConfig,
+}
+
+impl HttpProvider {
+    /// Build a provider after validating the endpoint policy.
+    pub fn new(cfg: &ProviderConfig) -> Result<Self> {
+        check_endpoint_policy(cfg)?;
+        // ring is used instead of aws-lc-rs to avoid a C/CMake toolchain. It
+        // lacks post-quantum key exchange; see README "Known limitations".
+        // Installing fails harmlessly when a provider is already installed.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = Client::builder()
+            .timeout(Duration::from_secs(cfg.timeout_secs))
+            .connect_timeout(Duration::from_secs(cfg.timeout_secs.min(30)))
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("proompt/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| Error::Provider(format!("cannot initialise HTTP client: {e}")))?;
+        Ok(Self { client, cfg: cfg.clone() })
+    }
+
+    fn endpoint(&self, path: &str) -> String {
+        format!("{}/{}", self.cfg.base_url.as_str().trim_end_matches('/'), path)
+    }
+
+    fn map_send_error(&self, e: reqwest::Error) -> Error {
+        if e.is_timeout() {
+            Error::Timeout(self.cfg.timeout_secs)
+        } else if e.is_connect() {
+            Error::Provider(format!("cannot connect to {}", display_url(&self.cfg.base_url)))
+        } else {
+            Error::Provider(format!("request to {} failed", display_url(&self.cfg.base_url)))
+        }
+    }
+
+    fn read_body(&self, resp: Response) -> Result<Vec<u8>> {
+        let status = resp.status();
+        let mut body = Vec::new();
+        resp.take(MAX_RESPONSE_BYTES + 1).read_to_end(&mut body).map_err(|e| {
+            if is_timeout_io(&e) {
+                Error::Timeout(self.cfg.timeout_secs)
+            } else {
+                Error::Provider("failed to read response body".into())
+            }
+        })?;
+        if body.len() as u64 > MAX_RESPONSE_BYTES {
+            return Err(Error::MalformedResponse(format!("response exceeds {MAX_RESPONSE_BYTES} bytes")));
+        }
+        if !status.is_success() {
+            return Err(Error::Provider(format!("HTTP {}: {}", status.as_u16(), snippet(&body))));
+        }
+        Ok(body)
+    }
+
+    fn authorize(&self, req: RequestBuilder) -> RequestBuilder {
+        match &self.cfg.api_key {
+            Some(key) => req.bearer_auth(key.expose()),
+            None => req,
+        }
+    }
+
+    /// Send one non-streaming chat completion request.
+    pub fn chat(&self, model: &str, messages: &[ChatMessage], max_tokens: u32) -> Result<ChatResponse> {
+        let body = ChatRequestBody { model, messages, max_tokens, temperature: self.cfg.temperature, stream: false };
+        let payload = serde_json::to_vec(&body).map_err(|e| Error::Provider(format!("cannot encode request: {e}")))?;
+        let req = self
+            .client
+            .post(self.endpoint("chat/completions"))
+            .header("content-type", "application/json")
+            .body(payload);
+        let resp = self.authorize(req).send().map_err(|e| self.map_send_error(e))?;
+        parse_chat_response(&self.read_body(resp)?)
+    }
+
+    /// List model identifiers reported by `GET /models`.
+    pub fn list_models(&self) -> Result<Vec<String>> {
+        let req = self.client.get(self.endpoint("models"));
+        let resp = self.authorize(req).send().map_err(|e| self.map_send_error(e))?;
+        let bytes = self.read_body(resp)?;
+        let list: RawModelList =
+            serde_json::from_slice(&bytes).map_err(|e| Error::MalformedResponse(format!("invalid model list: {e}")))?;
+        Ok(list.data.into_iter().map(|m| m.id).collect())
+    }
+}
+
+fn is_timeout_io(e: &std::io::Error) -> bool {
+    if e.kind() == std::io::ErrorKind::TimedOut {
+        return true;
+    }
+    let mut src: Option<&(dyn std::error::Error + 'static)> = e.get_ref().map(|r| r as _);
+    while let Some(s) = src {
+        if s.downcast_ref::<reqwest::Error>().is_some_and(|re| re.is_timeout()) {
+            return true;
+        }
+        src = s.source();
+    }
+    false
+}
+
+/// Short, single-line, printable excerpt of an error body.
+fn snippet(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    let cleaned: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(MAX_ERROR_SNIPPET).collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        "<empty body>".into()
+    } else {
+        cleaned.to_string()
+    }
+}
+
+/// Parse an OpenAI-compatible chat completion body.
+pub fn parse_chat_response(bytes: &[u8]) -> Result<ChatResponse> {
+    let raw: RawChatResponse = serde_json::from_slice(bytes)
+        .map_err(|e| Error::MalformedResponse(format!("invalid chat completion JSON: {e}")))?;
+    let choice = raw
+        .choices
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::MalformedResponse("response contains no choices".into()))?;
+    let content =
+        choice.message.content.ok_or_else(|| Error::MalformedResponse("response message has no content".into()))?;
+    let usage = raw.usage.map(|u| Usage {
+        prompt_tokens: u.prompt_tokens,
+        completion_tokens: u.completion_tokens,
+        total_tokens: u.total_tokens,
+        reasoning_tokens: u.completion_tokens_details.and_then(|d| d.reasoning_tokens),
+    });
+    Ok(ChatResponse { content, usage })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{parse_base_url, Secret};
+
+    fn cfg(url: &str, remote: bool, key: bool) -> ProviderConfig {
+        ProviderConfig {
+            base_url: parse_base_url(url).unwrap(),
+            generator_model: "m".into(),
+            api_key: key.then(|| Secret::new("k".into())),
+            timeout_secs: 5,
+            temperature: 0.2,
+            allow_remote: remote,
+        }
+    }
+
+    #[test]
+    fn endpoint_policy() {
+        assert!(check_endpoint_policy(&cfg("http://127.0.0.1:1/v1", false, true)).is_ok());
+        assert!(check_endpoint_policy(&cfg("https://llm.example.com/v1", false, false)).is_err());
+        assert!(check_endpoint_policy(&cfg("https://llm.example.com/v1", true, true)).is_ok());
+        assert!(check_endpoint_policy(&cfg("http://llm.example.com/v1", true, true)).is_err());
+        assert!(check_endpoint_policy(&cfg("http://llm.example.com/v1", true, false)).is_ok());
+    }
+
+    #[test]
+    fn parses_full_response() {
+        let body = br#"{"choices":[{"message":{"role":"assistant","content":"hi"}}],
+            "usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5,
+            "completion_tokens_details":{"reasoning_tokens":1}}}"#;
+        let r = parse_chat_response(body).unwrap();
+        assert_eq!(r.content, "hi");
+        let u = r.usage.unwrap();
+        assert_eq!(u.total_tokens, Some(5));
+        assert_eq!(u.reasoning_tokens, Some(1));
+    }
+
+    #[test]
+    fn missing_usage_is_none() {
+        let r = parse_chat_response(br#"{"choices":[{"message":{"content":"x"}}]}"#).unwrap();
+        assert!(r.usage.is_none());
+    }
+
+    #[test]
+    fn malformed_responses_are_errors() {
+        for body in [&b"not json"[..], br#"{"choices":[]}"#, br#"{"choices":[{"message":{}}]}"#, b"{}"] {
+            assert!(matches!(parse_chat_response(body), Err(Error::MalformedResponse(_))));
+        }
+    }
+
+    #[test]
+    fn snippet_is_bounded_and_single_line() {
+        let s = snippet(&[b'a'; 1000]);
+        assert_eq!(s.chars().count(), MAX_ERROR_SNIPPET);
+        assert_eq!(snippet(b"line1\nline2"), "line1 line2");
+    }
+}

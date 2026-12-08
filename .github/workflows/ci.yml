@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: fmt, clippy, tests, audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # actions/checkout v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      # cachix/install-nix-action v31.9.1
+      - uses: cachix/install-nix-action@2126ae7fc54c9df00dd18f7f18754393182c73cd
+      - name: cargo fmt --check
+        run: nix develop --command cargo fmt --all -- --check
+      - name: cargo clippy
+        run: nix develop --command cargo clippy --all-targets --locked -- -D warnings
+      - name: cargo test (unit + integration, mocked provider)
+        run: nix develop --command cargo test --locked
+      - name: cargo audit
+        run: nix develop --command cargo audit
+
+  secrets:
+    name: secret scanning
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # actions/checkout v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # cachix/install-nix-action v31.9.1
+      - uses: cachix/install-nix-action@2126ae7fc54c9df00dd18f7f18754393182c73cd
+      - name: gitleaks (full history)
+        run: nix develop --command gitleaks git --redact --no-banner .
+
+  nix:
+    name: nix flake check and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # actions/checkout v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      # cachix/install-nix-action v31.9.1
+      - uses: cachix/install-nix-action@2126ae7fc54c9df00dd18f7f18754393182c73cd
+      - name: nix flake check
+        run: nix flake check -L
+      - name: nix build
+        run: nix build -L .#default --no-link
+      - name: nix-shell
+        run: nix-shell --run 'cargo --version'
