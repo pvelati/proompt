@@ -750,6 +750,31 @@ mod tests {
     }
 
     #[test]
+    fn every_control_level_changes_the_system_prompt() {
+        let base = build_system_prompt(&cfg("[optimization]\nreasoning = \"auto\""), &req(InstructionType::Natural));
+        for (key, values) in [
+            ("verbosity", &["minimal", "concise", "normal", "detailed"][..]),
+            ("depth", &["shallow", "standard", "deep"][..]),
+            ("objective", &["quality", "balanced", "tokens"][..]),
+            ("reasoning", &["off", "low", "medium", "high"][..]),
+        ] {
+            let prompts: Vec<String> = values
+                .iter()
+                .map(|v| {
+                    build_system_prompt(
+                        &cfg(&format!("[optimization]\n{key} = \"{v}\"")),
+                        &req(InstructionType::Natural),
+                    )
+                })
+                .collect();
+            for (i, a) in prompts.iter().enumerate() {
+                assert!(prompts[i + 1..].iter().all(|b| a != b), "{key}: levels must differ");
+            }
+            assert!(prompts.iter().any(|p| p != &base) || key != "reasoning");
+        }
+    }
+
+    #[test]
     fn auto_reasoning_adds_no_guidance() {
         let s = build_system_prompt(&cfg(""), &req(InstructionType::Natural));
         assert!(s.contains("Reasoning (auto): Do not add reasoning instructions."));

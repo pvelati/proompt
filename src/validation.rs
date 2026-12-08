@@ -131,6 +131,16 @@ mod tests {
     }
 
     #[test]
+    fn nul_characters_are_rejected() {
+        let r = validate_prompt("a\0b", InstructionType::System, 499);
+        assert!(!r.valid);
+        assert!(r.issues.iter().any(|i| i.code == "nul_character"));
+        for t in InstructionType::ALL {
+            assert_eq!(t.as_str().parse::<InstructionType>(), Ok(t));
+        }
+    }
+
+    #[test]
     fn whitespace_and_newlines_count() {
         assert_eq!(char_count(" a\n\tb \r\n"), 8);
     }

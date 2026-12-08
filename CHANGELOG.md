@@ -27,6 +27,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- CI enforces at least 95% line coverage (`cargo llvm-cov`).
 - Minimum supported Rust version is now 1.89 (required by the YAML parser).
 
 ## [0.1.0] - unreleased

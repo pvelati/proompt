@@ -546,9 +546,6 @@ pub fn parse_base_url(s: &str) -> Result<Url> {
     if url.query().is_some() || url.fragment().is_some() {
         return Err(Error::Config("base_url must not contain a query or fragment".into()));
     }
-    if url.host().is_none() {
-        return Err(Error::Config("base_url must contain a host".into()));
-    }
     Ok(url)
 }
 
@@ -708,6 +705,14 @@ mod tests {
             "[limits]\ntotal_token_budget = 0",
             "[optimization]\nreasoning = \"extreme\"",
             "[target]\nprovider_model = \"\"",
+            "[provider]\ngenerator_model = \" \"",
+            "[provider]\nbase_url = \"http://127.0.0.1:1/v1?x=1\"",
+            "[limits]\nmax_output_tokens = 0",
+            "[limits]\nmax_input_tokens = 0",
+            "[history]\ndir = \"\"",
+            "[judge]\nmodel = \"\"",
+            "[judge]\ntimeout_secs = 0",
+            "[judge]\nbase_url = \"http://127.0.0.1:1/v1#f\"",
             "not = [valid",
         ] {
             assert!(resolve_str(bad, &env(&[]), &none).is_err(), "accepted: {bad}");

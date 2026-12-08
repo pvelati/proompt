@@ -251,6 +251,22 @@ fn input_token_limit_is_checked_before_sending() {
 }
 
 #[test]
+fn context_window_caps_output_and_refuses_oversized_input() {
+    let server = MockServer::start(vec![ok_candidate("Parse rows.")]);
+    let (cfg, p) = setup(&server, "[target]\ncontext_window = 1200");
+    let out = optimizer::run(&p, &cfg, &request(InstructionType::Natural));
+    assert!(out.error.is_none(), "{:?}", out.error);
+    let max_tokens = server.requests()[0].json()["max_tokens"].as_u64().unwrap();
+    assert!(max_tokens < 1200, "max_tokens {max_tokens} must fit the context window");
+
+    let server = MockServer::start(vec![ok_candidate("never")]);
+    let (cfg, p) = setup(&server, "[target]\ncontext_window = 100");
+    let out = optimizer::run(&p, &cfg, &request(InstructionType::Natural));
+    assert_eq!(out.stop_reason, StopReason::InputLimit);
+    assert!(server.requests().is_empty());
+}
+
+#[test]
 fn context_documents_are_delimited_and_produce_context_artifact() {
     let content = serde_json::json!({"prompt": "Use the notes.", "context_document": "# Context\n- note"}).to_string();
     let server = MockServer::start(vec![MockResponse::ok(chat_body(&content, None))]);

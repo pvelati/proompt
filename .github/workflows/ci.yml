@@ -93,6 +93,23 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  coverage:
+    name: code coverage (>= 95% lines)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      # actions/checkout v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install Rust and cargo-llvm-cov
+        run: |
+          rustup toolchain install stable --profile minimal --component llvm-tools-preview
+          rustup default stable
+          cargo install cargo-llvm-cov --version 0.9.4 --locked
+      - name: cargo llvm-cov
+        run: cargo llvm-cov --locked --summary-only --fail-under-lines 95
+
   secrets:
     name: secret scanning
     runs-on: ubuntu-24.04

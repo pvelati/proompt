@@ -92,6 +92,14 @@ fn malformed_responses_are_rejected() {
 }
 
 #[test]
+fn oversized_responses_are_rejected() {
+    let body = chat_body(&"x".repeat(4 * 1024 * 1024 + 1), None);
+    let server = MockServer::start(vec![MockResponse::ok(body)]);
+    let err = provider(&server.base_url, "5", false).chat("m", &msgs(), 16).unwrap_err();
+    assert!(matches!(err, Error::MalformedResponse(ref m) if m.contains("exceeds")), "{err}");
+}
+
+#[test]
 fn missing_usage_is_tolerated() {
     let server = MockServer::start(vec![MockResponse::ok(chat_body("no usage", None))]);
     let r = provider(&server.base_url, "5", false).chat("m", &msgs(), 16).unwrap();

@@ -18,6 +18,7 @@ Run all of these and make sure they pass:
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
+cargo llvm-cov --locked --summary-only --fail-under-lines 95   # needs cargo-llvm-cov + llvm-tools-preview
 cargo audit
 gitleaks dir --redact .
 nix flake check
@@ -30,6 +31,8 @@ nix build
 - Keep dependencies to a minimum. Justify every new crate and check its license and advisories.
 - Tests use synthetic data and the mocked HTTP server in `tests/common`. They must not need a running LLM,
   network access, or credentials.
+- Every behaviour change comes with tests. CI fails when line coverage drops below 95%; the uncovered
+  remainder is I/O failure paths that cannot be triggered deterministically from safe Rust.
 - Never commit secrets, personal information, company-specific details, or private infrastructure
   references. Use generic placeholders such as `127.0.0.1` and `sk-synthetic-...`.
 - Do not claim model capabilities or benchmark improvements without evidence. Unverified capabilities stay

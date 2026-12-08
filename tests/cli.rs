@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use common::{chat_body, ok_candidate, MockResponse, MockServer};
+use common::{chat_body, closed_port_url, ok_candidate, MockResponse, MockServer};
 
 const SYNTHETIC_KEY: &str = "sk-synthetic-cli-key-1234";
 
@@ -19,8 +19,11 @@ fn run(home: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&str>) ->
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // Windows networking (Winsock) needs SystemRoot even in a cleared environment.
-    if cfg!(windows) {
-        for k in ["SystemRoot", "SYSTEMROOT"] {
+    // LLVM_PROFILE_FILE keeps coverage of the child process under `cargo llvm-cov`.
+    let keep: &[&str] =
+        if cfg!(windows) { &["SystemRoot", "SYSTEMROOT", "LLVM_PROFILE_FILE"] } else { &["LLVM_PROFILE_FILE"] };
+    {
+        for k in keep {
             if let Some(v) = std::env::var_os(k) {
                 cmd.env(k, v);
             }
@@ -709,4 +712,180 @@ fn yaml_and_json_config_files_with_cli_precedence() {
     std::fs::write(&yaml, "provider:\n  api_key: synthetic\n").unwrap();
     let o = run(h.path(), &["config", "show", "--config", yaml.to_str().unwrap()], &[], None);
     assert_eq!(o.status.code(), Some(3));
+}
+
+fn refine_args<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+    let mut v = vec!["generate", "--input", "parse rows", "--judge", "--strategy", "refine", "--format", "json"];
+    v.extend_from_slice(extra);
+    v
+}
+
+#[test]
+fn judge_refinement_keeps_the_first_prompt_when_it_cannot_improve() {
+    let h = home();
+    let run_case = |gen: Vec<MockResponse>, judge: Vec<MockResponse>, extra: &[&str]| {
+        let gen = MockServer::start(gen);
+        let judge = MockServer::start(judge);
+        let env = [("PROOMPT_BASE_URL", gen.base_url.as_str()), ("PROOMPT_JUDGE_BASE_URL", judge.base_url.as_str())];
+        let o = run(h.path(), &refine_args(extra), &env, None);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        let v = json(&o);
+        assert_eq!(v["artifacts"][0]["content"], "Do the task.");
+        v["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    let first = || vec![ok_candidate("Do the task."), ok_candidate("Do the task.")];
+    let weak = || jev(0.3, 0.2, "natural", 1.0);
+    let has = |w: &[String], s: &str| assert!(w.iter().any(|x| x.contains(s)), "{s}: {w:?}");
+
+    has(&run_case(first(), vec![weak()], &[]), "no requests or tokens left");
+    let mut gen = first();
+    gen.push(ok_candidate("Do the other task."));
+    has(
+        &run_case(gen, vec![weak(), jev(0.2, 0.2, "natural", 1.0)], &["--max-iterations", "3"]),
+        "did not score higher",
+    );
+    let mut gen = first();
+    gen.push(ok_candidate("Do the other task."));
+    has(
+        &run_case(gen, vec![weak(), MockResponse::ok("{}")], &["--max-iterations", "3"]),
+        "judge failed on the refined",
+    );
+    let mut gen = first();
+    gen.push(MockResponse::ok("garbage"));
+    has(&run_case(gen, vec![weak()], &["--max-iterations", "3"]), "produced no valid prompt");
+}
+
+#[test]
+fn markdown_and_text_reports_cover_all_sections() {
+    let h = home();
+    let out = h.path().join("out");
+    let hist = h.path().join("hist");
+    let with_assumption = serde_json::json!({
+        "prompt": "/goal Ship the synthetic parser", "goal_document": null, "context_document": null,
+        "assumptions": ["synthetic assumption"]
+    });
+    let reply = || MockResponse::ok(chat_body(&with_assumption.to_string(), Some((100, 20, 120))));
+    let gen = MockServer::start(vec![reply(), reply()]);
+    // Weak first judgement with no iterations left: kept with a warning.
+    let judge = MockServer::start(vec![jev(0.3, 0.1, "goal", 1.0), jev(0.5, 0.1, "goal", 2.0)]);
+    let env = [("PROOMPT_BASE_URL", gen.base_url.as_str()), ("PROOMPT_JUDGE_BASE_URL", judge.base_url.as_str())];
+    let args = [
+        "generate",
+        "--type",
+        "goal",
+        "--input",
+        "ship",
+        "--judge",
+        "--strategy",
+        "refine",
+        "--output",
+        out.to_str().unwrap(),
+        "--history",
+        hist.to_str().unwrap(),
+        "--format",
+        "markdown",
+    ];
+    let o = run(h.path(), &args, &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let md = stdout(&o);
+    for section in ["# Proompt result", "## PROMPT.txt", "## Validation", "## Judgement", "## Usage", "## Warnings"] {
+        assert!(md.contains(section), "{section} missing:\n{md}");
+    }
+    for section in ["## Assumptions", "## History", "## Written files"] {
+        assert!(md.contains(section), "{section} missing:\n{md}");
+    }
+
+    // evaluate --path in markdown, and the uncertain-answer annotation in text mode.
+    let path = h.path().join("p.txt");
+    std::fs::write(&path, "/goal x").unwrap();
+    let args = ["evaluate", "--type", "goal", "--path", path.to_str().unwrap(), "--format", "markdown"];
+    let o = run(h.path(), &args, &env, None);
+    assert_eq!(o.status.code(), Some(6), "{}", stderr(&o));
+    let md = stdout(&o);
+    assert!(md.contains("## Files") && md.contains("quality"), "{md}");
+    let args = ["evaluate", "--min-quality", "0", "--input", "/goal x", "--type", "goal", "--github-annotations"];
+    let o = run(h.path(), &args, &[("PROOMPT_JUDGE_BASE_URL", &closed_port_url())], None);
+    assert_eq!(o.status.code(), Some(5));
+}
+
+#[test]
+fn evaluate_flags_uncertain_answers_for_review() {
+    let h = home();
+    let judge = MockServer::start(vec![jev(0.55, 0.1, "goal", 3.0)]);
+    let args = ["evaluate", "--min-quality", "0", "--type", "goal", "--input", "/goal x", "--github-annotations"];
+    let o = run(h.path(), &args, &[("PROOMPT_JUDGE_BASE_URL", &judge.base_url)], None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(stderr(&o).contains("::warning title=proompt judge::low-confidence"), "{}", stderr(&o));
+    assert!(stdout(&o).contains("uncertain (review manually)"));
+}
+
+#[test]
+fn bundle_budget_prompt_failure_and_judge() {
+    let h = home();
+    // Documents use the whole budget: the prompt cannot be generated.
+    let server = MockServer::start(vec![doc("# Goal\nX"), doc("# Arch\nY")]);
+    let args = ["bundle", "--input", "x", "--total-token-budget", "500", "--format", "json"];
+    let o = run(h.path(), &args, &[("PROOMPT_BASE_URL", &server.base_url)], None);
+    assert_eq!(o.status.code(), Some(7), "{}", stderr(&o));
+    assert_eq!(json(&o)["stop_reason"], "budget_exhausted");
+
+    // A provider failure while writing a document stops the bundle.
+    let server = MockServer::start(vec![MockResponse::status(503, "{}")]);
+    let o = run(h.path(), &["bundle", "--input", "x"], &[("PROOMPT_BASE_URL", &server.base_url)], None);
+    assert_eq!(o.status.code(), Some(5), "{}", stderr(&o));
+
+    // Invalid prompt: no artifacts are reported or written.
+    let long = format!("/goal {}", "x".repeat(600));
+    let server = MockServer::start(vec![doc("# Goal\nX"), doc("# Arch\nY"), ok_candidate(&long), ok_candidate(&long)]);
+    let o =
+        run(h.path(), &["bundle", "--input", "x", "--format", "json"], &[("PROOMPT_BASE_URL", &server.base_url)], None);
+    assert_eq!(o.status.code(), Some(6), "{}", stderr(&o));
+    assert!(json(&o)["artifacts"].as_array().unwrap().is_empty());
+
+    // A prompt that ignores the documents is kept with a warning, and --judge scores it.
+    let server = MockServer::start(vec![doc("# Goal\nX"), ok_candidate("/goal Do it.")]);
+    let judge = MockServer::start(vec![jev(0.9, 0.1, "goal", 3.0)]);
+    let env = [("PROOMPT_BASE_URL", server.base_url.as_str()), ("PROOMPT_JUDGE_BASE_URL", judge.base_url.as_str())];
+    let args = ["bundle", "--input", "x", "--no-architecture", "--judge", "--format", "json"];
+    let o = run(h.path(), &args, &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let v = json(&o);
+    assert!(v["warnings"].to_string().contains("PROMPT.txt does not mention GOAL.md"), "{v}");
+    assert!(v["judgement"]["quality"].as_f64().is_some());
+}
+
+#[test]
+fn history_list_last_show_json_and_missing_entries() {
+    let h = home();
+    let hist = h.path().join("history");
+    let env = [("PROOMPT_HISTORY_DIR", hist.to_str().unwrap())];
+    for i in 0..2 {
+        let server = MockServer::start(vec![ok_candidate(&format!("Prompt {i}."))]);
+        let env = [env[0], ("PROOMPT_BASE_URL", server.base_url.as_str())];
+        assert_eq!(run(h.path(), &["generate", "--input", "x"], &env, None).status.code(), Some(0));
+    }
+    let o = run(h.path(), &["history", "list", "--last", "1", "--format", "json"], &env, None);
+    let entries = json(&o)["entries"].as_array().unwrap().clone();
+    assert_eq!(entries.len(), 1);
+    let o = run(h.path(), &["history", "list"], &env, None);
+    assert!(stdout(&o).contains("valid"), "{}", stdout(&o));
+    let id = entries[0]["id"].as_str().unwrap();
+    let o = run(h.path(), &["history", "show", id, "--format", "json"], &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let v = json(&o);
+    assert_eq!(v["id"], id);
+    assert_eq!(v["report"]["artifacts"][0]["content"], "Prompt 1.");
+    let o = run(h.path(), &["history", "show", "20990101T000000Z-0000"], &env, None);
+    assert_eq!(o.status.code(), Some(4));
+}
+
+#[test]
+fn config_path_and_init_in_json() {
+    let h = home();
+    let o = run(h.path(), &["config", "path", "--format", "json"], &[], None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(json(&o)["exists"], false);
+    let o = run(h.path(), &["config", "init", "--format", "json"], &[], None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(json(&o)["created"], true);
 }

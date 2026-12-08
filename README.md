@@ -52,7 +52,7 @@ configure.
 | Windows | x86_64, aarch64    | `windows-2025`, `windows-11-arm`           |
 
 NixOS is the primary development platform. Every CI target runs clippy, the full test suite, a release
-build, and a smoke test natively. Manual (`workflow_dispatch`) CI runs also attach the release binaries as
+build, and a smoke test natively. A separate job fails if line coverage drops below 95%. Manual (`workflow_dispatch`) CI runs also attach the release binaries as
 workflow artifacts that are kept for 7 days. Nothing is published as a release or package.
 
 ## Installation

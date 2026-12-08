@@ -466,6 +466,17 @@ mod tests {
     }
 
     #[test]
+    fn low_confidence_kind_and_overall_are_uncertain() {
+        let j = parse_response(response(&all(0.95, 0.05), "goal", 0.4, 3.0).as_bytes(), InstructionType::Goal, 0.6)
+            .unwrap();
+        assert_eq!(j.uncertain, ["kind", "overall"]);
+        let mut bad: serde_json::Value = serde_json::from_str(&response(&all(0.9, 0.1), "goal", 0.9, 3.0)).unwrap();
+        bad["answers"]["clear"] = json!({"type": "score", "score": 1, "confidence": 0.9});
+        let err = parse_response(bad.to_string().as_bytes(), InstructionType::Goal, 0.6).unwrap_err();
+        assert!(err.to_string().contains("not of type noul"), "{err}");
+    }
+
+    #[test]
     fn malformed_answers_are_rejected() {
         let mut nouls = all(0.9, 0.1);
         nouls.pop();
