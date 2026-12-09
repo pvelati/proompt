@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The built-in benchmark suite now includes an injection-resistance case and an `optimize` case for each
+  instruction type. `validate` and `evaluate` reports include stable hashes for prompt text, including
+  per-file hashes for `--path`.
 - `validate --path FILE` (repeatable) validates several prompt files in one offline run, reports per-file
   results in a new `files` array, and exits 6 if any file is invalid.
 - `validate --github-annotations` emits GitHub Actions `::error` annotations on stderr.

@@ -92,9 +92,9 @@ Good cases describe the instruction you want, not the answer a model would give.
 - **Quality floor.** `judge-min-quality` with `--judge` catches vague or contradictory instructions that
   string checks miss.
 
-Keep test data synthetic. The built-in suite (`benchmarks/default.jsonl`) has two cases per instruction
-type, including two `optimize` cases. It is a starting point; your own suite should reflect your
-prompts.
+Keep test data synthetic. The built-in suite (`benchmarks/default.jsonl`) covers all five instruction
+types, includes at least one `optimize` case for each type, and has a context-injection resistance case.
+It is a starting point; your own suite should reflect your prompts.
 
 ## Baselines and drift
 

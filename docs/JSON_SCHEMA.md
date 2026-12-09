@@ -68,10 +68,10 @@ listed here is always present, and absent values are `null`.
 | `assumptions`             | string[]                   | assumptions reported by the generator                         |
 | `warnings`                | string[]                   | also printed to stderr unless `--quiet`                       |
 | `written_files`           | string[]                   | paths written with `--output`                                 |
-| `files`                   | FileValidation[]           | per-file results of `validate --path` (otherwise empty)       |
+| `files`                   | FileValidation[]           | per-file results of `validate --path` (otherwise empty); each includes its own `prompt_hash` |
 | `history_entry`           | string \| null             | history entry directory, when history is enabled             |
 | `judgement`               | Judgement \| null          | Jev judgement of the primary prompt (`evaluate`, `--judge`)   |
-| `prompt_hash`             | string \| null             | `fnv1a64:<16 hex>` hash of the primary prompt                 |
+| `prompt_hash`             | string \| null             | `fnv1a64:<16 hex>` hash of the primary prompt; for `validate`/`evaluate`, the input text (first file for `--path`) |
 | `reported_models`         | string[]                   | distinct model names the endpoint reported, in order          |
 | `seed`                    | int \| null                | sampling seed sent to the generator (`--seed`)                |
 | `search`                  | Attempt[]                  | every candidate and round when the judge drives a search      |
@@ -81,6 +81,8 @@ listed here is always present, and absent values are `null`.
 **Artifact**: `{ "name": "PROMPT.txt", "role": "primary" | "auxiliary", "content": "..." }`
 
 **Validation**: `{ "valid": bool, "char_count": int, "max_prompt_chars": int, "issues": [{ "code", "message" }] }`
+
+**FileValidation**: `{ "path": "...", "validation": Validation, "estimated_prompt_tokens": TokenCount, "prompt_hash": "fnv1a64:...", "judgement": Judgement | null }`
 
 Issue codes are `empty`, `too_long`, `missing_goal_prefix`, `goal_without_objective`, and `nul_character`.
 `char_count` counts Unicode scalar values.
@@ -185,10 +187,10 @@ empty.
 {
   "schema_version": "1", "proompt_version": "0.1.0", "command": "bench",
   "status": "passed" | "failed" | "dry-run",
-  "suite": { "name": "builtin:default" | "path/to/suite.jsonl", "hash": "fnv1a64:...", "cases": 10 },
+  "suite": { "name": "builtin:default" | "path/to/suite.jsonl", "hash": "fnv1a64:...", "cases": 11 },
   "generator_model": "...", "target_model": "qwen4-35b-a3b", "reported_models": ["..."],
   "controls": Controls, "judge": false,
-  "summary": { "cases": 10, "runs": 10, "passed": 8, "pass_rate": 0.8, "valid_rate": 1.0,
+  "summary": { "cases": 11, "runs": 11, "passed": 9, "pass_rate": 0.818, "valid_rate": 1.0,
                "mean_quality": 0.81 | null, "mean_chars": 312.4 | null, "requests": 14, "budget_used": 23000 },
   "runs": [ CaseRun ],
   "baseline": Comparison | null,

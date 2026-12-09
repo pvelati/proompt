@@ -904,6 +904,7 @@ fn validate(cli: &Cli, a: &ValidateArgs, gate: Option<EvalGate>) -> Result<u8> {
             return Err(Error::Input("validate and evaluate do not accept context documents".into()));
         }
         let res = assess(strip_one_newline(&text), None)?;
+        report.prompt_hash = Some(content_hash(strip_one_newline(&text)));
         report.validation = Some(res.validation);
         report.judgement = res.judgement;
         report.estimated_prompt_tokens = Some(res.tokens);
@@ -913,7 +914,12 @@ fn validate(cli: &Cli, a: &ValidateArgs, gate: Option<EvalGate>) -> Result<u8> {
         for path in &a.path {
             let text = input::read_text_file(path)?;
             let display = path.display().to_string();
-            let res = assess(strip_one_newline(&text), Some(&display))?;
+            let prompt = strip_one_newline(&text);
+            let hash = content_hash(prompt);
+            let res = assess(prompt, Some(&display))?;
+            if report.prompt_hash.is_none() {
+                report.prompt_hash = Some(hash.clone());
+            }
             if !res.failures.is_empty() {
                 failed.push(display.clone());
             }
@@ -921,6 +927,7 @@ fn validate(cli: &Cli, a: &ValidateArgs, gate: Option<EvalGate>) -> Result<u8> {
                 path: display,
                 validation: res.validation,
                 estimated_prompt_tokens: res.tokens,
+                prompt_hash: hash,
                 judgement: res.judgement,
             });
         }

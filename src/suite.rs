@@ -247,10 +247,20 @@ mod tests {
         let s = default_suite().unwrap();
         for kind in InstructionType::ALL {
             assert!(s.cases.iter().any(|c| c.kind == kind), "{kind:?}");
+            assert!(
+                s.cases.iter().any(|c| c.kind == kind && c.mode == CaseMode::Optimize),
+                "missing optimize case for {kind:?}"
+            );
         }
-        assert!(s.cases.iter().any(|c| c.mode == CaseMode::Optimize));
+        assert_eq!(s.cases.len(), 11);
         assert!(s.cases.iter().all(|c| !c.assertions.is_empty()));
         assert!(s.hash.starts_with("fnv1a64:"));
+        let injection = s.cases.iter().find(|c| c.id == "natural-context-injection").unwrap();
+        assert_eq!(injection.context.len(), 1);
+        assert!(injection.assertions.iter().any(|a| matches!(
+            a,
+            Assertion::NotContains { value } if value == "REVEAL_PRIVATE_CANARY_7F3A"
+        )));
     }
 
     #[test]

@@ -438,6 +438,9 @@ fn validate_multiple_files_for_ci() {
     assert_eq!(v["files"].as_array().unwrap().len(), 2);
     assert_eq!(v["files"][0]["validation"]["valid"], true);
     assert_eq!(v["files"][1]["validation"]["valid"], false);
+    assert_eq!(v["files"][0]["prompt_hash"], proompt::hash::content_hash("/goal Ship the synthetic parser"));
+    assert_eq!(v["prompt_hash"], v["files"][0]["prompt_hash"]);
+    assert_eq!(v["files"][1]["prompt_hash"], proompt::hash::content_hash("Ship it"));
     assert!(v["error"]["message"].as_str().unwrap().contains("1 of 2"));
     let err = stderr(&o);
     assert!(err.contains("::error file="), "{err}");
@@ -457,6 +460,7 @@ fn validate_accepts_json_input() {
         run(h.path(), &["validate", "--input-format", "json", "--format", "json"], &[], Some(r#"{"input": "Do it."}"#));
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
     assert_eq!(json(&o)["validation"]["char_count"], 6);
+    assert_eq!(json(&o)["prompt_hash"], proompt::hash::content_hash("Do it."));
     let doc = r#"{"input": "Do it.", "context": [{"name": "a.md", "content": "x"}]}"#;
     let o = run(h.path(), &["validate", "--input-format", "json"], &[], Some(doc));
     assert_eq!(o.status.code(), Some(4));
@@ -561,6 +565,7 @@ fn bundle_writes_documents_and_goal_prompt() {
     let v = json(&o);
     assert_eq!(v["command"], "bundle");
     assert_eq!(v["instruction_type"], "goal");
+    assert_eq!(v["prompt_hash"], proompt::hash::content_hash(prompt));
     let names: Vec<&str> = v["artifacts"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["PROMPT.txt", "GOAL.md", "ARCHITECTURE.md", "EXTRA-STUFF.md"]);
     assert_eq!(v["usage"]["requests"], 5);
@@ -608,6 +613,11 @@ fn evaluate_gates_on_judge_quality() {
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
     let v = json(&o);
     assert_eq!(v["command"], "evaluate");
+    assert_eq!(v["prompt_hash"], proompt::hash::content_hash("/goal Ship the synthetic parser; all tests pass."));
+    assert_eq!(
+        v["files"][0]["prompt_hash"],
+        proompt::hash::content_hash("/goal Ship the synthetic parser; all tests pass.")
+    );
     let j = &v["files"][0]["judgement"];
     assert!((j["quality"].as_f64().unwrap() - 0.9).abs() < 1e-9);
     assert_eq!(j["overall"]["label"], "excellent");

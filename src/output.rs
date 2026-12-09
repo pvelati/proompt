@@ -59,6 +59,8 @@ pub struct FileValidation {
     pub path: String,
     pub validation: ValidationReport,
     pub estimated_prompt_tokens: TokenCount,
+    /// Stable hash of this file's prompt text.
+    pub prompt_hash: String,
     /// Jev judgement (`evaluate` only).
     pub judgement: Option<Judgement>,
 }
