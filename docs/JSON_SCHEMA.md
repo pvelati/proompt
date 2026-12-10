@@ -197,11 +197,13 @@ empty.
   "gate_failures": ["pass rate 0.800 is below --fail-under 0.900"],
   "incomplete": false,
   "estimate": Estimate | null,
-  "warnings": []
+  "warnings": [],
+  "history_entry": "/path/to/history/20260101T120000Z-0000" | null
 }
 ```
 
-`status` is `failed` only when a gate failed (exit 6). `incomplete` is true when `--max-total-tokens`
+`status` is `failed` only when a gate failed (exit 6). `history_entry` is set when `--history` recorded the
+run. `incomplete` is true when `--max-total-tokens`
 stopped the run early; any gate then fails. A `judge-min-quality` assertion is `skipped` without `--judge`
 and `failed` (detail `"the judge returned no score"`) when the judge was enabled but returned nothing. With `--dry-run`, `summary` is zeroed, `runs` is
 empty, and `estimate` is set.
@@ -310,17 +312,19 @@ run `batch` (even behind global flags) and cannot set `--format`. The parent's `
   "schema_version": "1", "proompt_version": "0.1.0", "command": "history", "status": "ok",
   "history_dir": "/path/to/history",
   "entries": [
-    { "id": "20260101T120000Z-0000", "timestamp": "2026-01-01T12:00:00Z", "command": "generate",
-      "status": "ok" | "error", "instruction_type": "goal" | null, "valid": true | false | null,
-      "char_count": 42 | null, "error_code": "..." | null, "preview": "first 120 characters",
-      "prompt_hash": "fnv1a64:..." | null }
+    { "id": "20260101T120000Z-0000", "timestamp": "2026-01-01T12:00:00Z",
+      "command": "generate" | "optimize" | "bundle" | "bench",
+      "status": "ok" | "error" | "passed" | "failed", "instruction_type": "goal" | null,
+      "valid": true | false | null, "char_count": 42 | null, "error_code": "..." | null,
+      "preview": "first 120 characters", "prompt_hash": "fnv1a64:..." | null }
   ],
   "skipped_lines": 0
 }
 ```
 
 `history show ID` returns the same header plus `id`, `request` (the stored `request.json`), and `report`
-(the stored `report.json`, schema `"1"`).
+(the stored `report.json`, schema `"1"`). A `bench` entry stores suite metadata in `request.json` and a
+complete bench report in `report.json`; its instruction fields are `null`.
 
 ## `config show`
 

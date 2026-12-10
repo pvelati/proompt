@@ -20,6 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::bench::{BenchReport, BenchStatus};
 use crate::error::{Error, Result};
 use crate::optimizer::ArtifactRole;
 use crate::output::{write_file_safely, Report, Status};
@@ -111,7 +112,8 @@ pub fn record(dir: &Path, report: &Report, input: &str, context_files: &[String]
     record_at(dir, report, input, context_files, secs)
 }
 
-fn record_at(dir: &Path, report: &Report, input: &str, context_files: &[String], secs: u64) -> Result<PathBuf> {
+/// Create the entry directory and return its id, timestamp, and path.
+fn create_entry(dir: &Path, secs: u64) -> Result<(String, String, PathBuf)> {
     private_dir(true).create(dir).map_err(|e| io_err(dir, e))?;
     let (timestamp, compact) = timestamps(secs);
 
@@ -130,6 +132,26 @@ fn record_at(dir: &Path, report: &Report, input: &str, context_files: &[String],
         }
     }
     let (id, entry_dir) = created.ok_or_else(|| Error::Output("history: cannot allocate an entry id".into()))?;
+    Ok((id, timestamp, entry_dir))
+}
+
+/// Append one entry to `index.jsonl`.
+fn append_index(dir: &Path, entry: &IndexEntry) -> Result<()> {
+    let line = serde_json::to_string(entry).map_err(|e| Error::Output(format!("history: {e}")))? + "\n";
+    let index = dir.join(INDEX_FILE);
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    // A single write of one line keeps concurrent appends from interleaving on local filesystems.
+    opts.open(&index).and_then(|mut f| f.write_all(line.as_bytes())).map_err(|e| io_err(&index, e))
+}
+
+fn record_at(dir: &Path, report: &Report, input: &str, context_files: &[String], secs: u64) -> Result<PathBuf> {
+    let (id, timestamp, entry_dir) = create_entry(dir, secs)?;
 
     let request = json!({
         "schema_version": crate::JSON_SCHEMA_VERSION,
@@ -167,17 +189,61 @@ fn record_at(dir: &Path, report: &Report, input: &str, context_files: &[String],
         prompt_hash: report.prompt_hash.clone(),
         preview: preview(primary.map_or(input, |a| a.content.as_str())),
     };
-    let line = serde_json::to_string(&entry).map_err(|e| Error::Output(format!("history: {e}")))? + "\n";
-    let index = dir.join(INDEX_FILE);
-    let mut opts = OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+    append_index(dir, &entry)?;
+    Ok(entry_dir)
+}
+
+/// Store one benchmark run. Returns the entry directory.
+pub fn record_bench(dir: &Path, report: &BenchReport) -> Result<PathBuf> {
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    record_bench_at(dir, report, secs)
+}
+
+fn bench_status(status: BenchStatus) -> &'static str {
+    match status {
+        BenchStatus::Passed => "passed",
+        BenchStatus::Failed => "failed",
+        BenchStatus::DryRun => "dry-run",
     }
-    // A single write of one line keeps concurrent appends from interleaving on local filesystems.
-    opts.open(&index).and_then(|mut f| f.write_all(line.as_bytes())).map_err(|e| io_err(&index, e))?;
+}
+
+fn bench_preview(report: &BenchReport) -> String {
+    format!(
+        "suite {}: {} case(s), {} run(s), {} passed, pass rate {:.3}",
+        report.suite.name, report.summary.cases, report.summary.runs, report.summary.passed, report.summary.pass_rate
+    )
+}
+
+fn record_bench_at(dir: &Path, report: &BenchReport, secs: u64) -> Result<PathBuf> {
+    let (id, timestamp, entry_dir) = create_entry(dir, secs)?;
+
+    let request = json!({
+        "schema_version": crate::JSON_SCHEMA_VERSION,
+        "id": id,
+        "timestamp": timestamp,
+        "command": report.command,
+        "suite": report.suite,
+        "generator_model": report.generator_model,
+        "target_model": report.target_model,
+        "controls": report.controls,
+        "judge": report.judge,
+    });
+    write_file_safely(&entry_dir.join(REQUEST_FILE), &crate::output::to_json(&request)?, false)?;
+    write_file_safely(&entry_dir.join(REPORT_FILE), &crate::output::to_json(report)?, false)?;
+
+    let entry = IndexEntry {
+        id,
+        timestamp,
+        command: report.command.to_string(),
+        status: bench_status(report.status).to_string(),
+        instruction_type: None,
+        valid: None,
+        char_count: None,
+        error_code: None,
+        prompt_hash: None,
+        preview: preview(&bench_preview(report)),
+    };
+    append_index(dir, &entry)?;
     Ok(entry_dir)
 }
 
@@ -220,6 +286,8 @@ pub fn show(dir: &Path, id: &str) -> Result<(serde_json::Value, serde_json::Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bench::{BenchReport, BenchStatus, SuiteInfo, Summary};
+    use crate::config::Controls;
     use crate::optimizer::Artifact;
     use crate::validation::{validate_prompt, InstructionType};
 
@@ -265,6 +333,60 @@ mod tests {
         assert_eq!(req["input"], "ship it");
         assert_eq!(req["context_files"][0], "notes.md");
         assert_eq!(rep["artifacts"][0]["name"], "PROMPT.txt");
+    }
+
+    fn bench_report() -> BenchReport {
+        BenchReport {
+            schema_version: crate::JSON_SCHEMA_VERSION,
+            proompt_version: "test",
+            command: "bench",
+            status: BenchStatus::Passed,
+            suite: SuiteInfo { name: "synthetic".into(), hash: "fnv1a64:0123456789abcdef".into(), cases: 2 },
+            generator_model: "gen".into(),
+            target_model: "target".into(),
+            reported_models: vec![],
+            controls: Controls::default(),
+            judge: false,
+            summary: Summary {
+                cases: 2,
+                runs: 2,
+                passed: 1,
+                pass_rate: 0.5,
+                valid_rate: 1.0,
+                mean_quality: None,
+                mean_chars: None,
+                requests: 2,
+                budget_used: 100,
+            },
+            runs: vec![],
+            baseline: None,
+            gate_failures: vec![],
+            incomplete: false,
+            estimate: None,
+            warnings: vec![],
+            history_entry: None,
+        }
+    }
+
+    #[test]
+    fn records_bench_reports_in_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = dir.path().join("history");
+        let entry = record_bench_at(&h, &bench_report(), 100).unwrap();
+
+        let listing = list(&h).unwrap();
+        assert_eq!(listing.entries.len(), 1);
+        assert_eq!(listing.entries[0].command, "bench");
+        assert_eq!(listing.entries[0].status, "passed");
+        assert_eq!(listing.entries[0].instruction_type, None);
+        assert!(listing.entries[0].preview.contains("synthetic"));
+        assert!(listing.entries[0].preview.contains("pass rate 0.500"));
+
+        let (request, report) = show(&h, &listing.entries[0].id).unwrap();
+        assert_eq!(request["command"], "bench");
+        assert_eq!(request["suite"]["cases"], 2);
+        assert_eq!(report["summary"]["passed"], 1);
+        assert_eq!(entry, h.join(&listing.entries[0].id));
     }
 
     #[test]

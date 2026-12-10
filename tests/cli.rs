@@ -1108,6 +1108,50 @@ fn bench_scores_cases_writes_reports_and_compares_with_a_baseline() {
 }
 
 #[test]
+fn bench_runs_can_be_recorded_in_history() {
+    let h = home();
+    let suite = h.path().join("suite.jsonl");
+    std::fs::write(&suite, BENCH_SUITE).unwrap();
+    let history = h.path().join("history");
+    let (s, hist) = (suite.to_str().unwrap(), history.to_str().unwrap());
+
+    let server =
+        MockServer::start(vec![ok_candidate("/goal Migrate the config to TOML."), ok_candidate("Summarize the text.")]);
+    let env = [("PROOMPT_BASE_URL", server.base_url.as_str())];
+    let o = run(h.path(), &["bench", "--suite", s, "--history", hist, "--format", "json"], &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let v = json(&o);
+    let entry = v["history_entry"].as_str().expect("history entry").to_string();
+    assert!(entry.starts_with(hist), "{entry}");
+
+    let o = run(h.path(), &["history", "--history", hist, "list", "--format", "json"], &[], None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let list = json(&o);
+    let entries = list["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["command"], "bench");
+    assert_eq!(entries[0]["status"], "passed");
+    assert_eq!(entries[0]["instruction_type"], serde_json::Value::Null);
+    assert!(entries[0]["preview"].as_str().unwrap().contains("pass rate 0.500"));
+
+    let id = entries[0]["id"].as_str().unwrap();
+    let o = run(h.path(), &["history", "--history", hist, "show", id], &[], None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let text = stdout(&o);
+    assert!(text.contains("command: bench") && text.contains("pass rate: 0.500"), "{text}");
+
+    // --no-history wins over a configured directory.
+    let skip = h.path().join("skipped-history");
+    let skip_s = skip.to_str().unwrap();
+    let server = MockServer::start(vec![ok_candidate("/goal Migrate the config to TOML."), ok_candidate("Summary.")]);
+    let env = [("PROOMPT_BASE_URL", server.base_url.as_str()), ("PROOMPT_HISTORY_DIR", skip_s)];
+    let o = run(h.path(), &["bench", "--suite", s, "--no-history", "--format", "json"], &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(json(&o)["history_entry"], serde_json::Value::Null);
+    assert!(!skip.exists());
+}
+
+#[test]
 fn bench_with_judge_checks_quality_and_rejects_bad_input() {
     let h = home();
     let suite = h.path().join("suite.jsonl");

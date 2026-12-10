@@ -119,6 +119,8 @@ pub struct BenchReport {
     pub incomplete: bool,
     pub estimate: Option<Estimate>,
     pub warnings: Vec<String>,
+    /// History entry directory, when history is enabled.
+    pub history_entry: Option<String>,
 }
 
 /// The fields of a stored report that a comparison needs.
@@ -432,6 +434,7 @@ impl BenchReport {
             incomplete: exec.incomplete,
             estimate,
             warnings: exec.warnings,
+            history_entry: None,
         }
     }
 }
@@ -701,6 +704,7 @@ mod tests {
             incomplete: false,
             estimate: None,
             warnings: vec!["w".into()],
+            history_entry: None,
         }
     }
 

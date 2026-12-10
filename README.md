@@ -224,7 +224,8 @@ rejected, and `config show` prints only whether a key is set.
 
 History is opt-in and stored only in files, never in a database or a remote service. Enable it with
 `--history DIR`, `PROOMPT_HISTORY_DIR`, or `[history] dir` (precedence CLI > env > file); `--no-history`
-skips one run. Every `generate`/`optimize`/`bundle` run, including failed ones, creates:
+skips one run. Every `generate`/`optimize`/`bundle` and completed `bench` run, including failed ones,
+creates:
 
 ```text
 DIR/index.jsonl                 one JSON line per run (id, timestamp, command, type, status, validity, preview)
@@ -232,6 +233,10 @@ DIR/<id>/request.json           input, instruction type, controls, models, conte
 DIR/<id>/report.json            the full JSON report
 DIR/<id>/artifacts/<name>       every generated artifact
 ```
+
+A `bench` entry stores suite metadata (name, hash, case count) in `request.json` and the full benchmark
+report in `report.json`; it has no artifacts. Dry runs are not recorded, and a failed gate is still a
+completed run.
 
 Ids look like `20260101T120000Z-0000` (UTC). Context file *contents* are not stored, only their names, but
 the input text is. Treat the history directory as sensitive if your inputs are. Files are created with mode

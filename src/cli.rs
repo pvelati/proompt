@@ -196,6 +196,12 @@ pub struct BenchArgs {
     /// Emit GitHub Actions error annotations on stderr for failed runs and gates
     #[arg(long)]
     pub github_annotations: bool,
+    /// Record this benchmark run in the history directory DIR
+    #[arg(long, value_name = "DIR", conflicts_with = "no_history")]
+    pub history: Option<PathBuf>,
+    /// Do not record this benchmark in history even if a history directory is configured
+    #[arg(long)]
+    pub no_history: bool,
     /// Print a worst-case cost estimate without sending anything
     #[arg(long)]
     pub dry_run: bool,
@@ -526,6 +532,7 @@ fn bench_cmd(cli: &Cli, a: &BenchArgs, diag: &Diag) -> Result<u8> {
         max_output_tokens: a.max_output_tokens,
         total_token_budget: a.total_token_budget,
         max_iterations: a.max_iterations,
+        history_dir: a.history.clone(),
         seed: a.seed,
         ..CliOverrides::default()
     };
@@ -565,6 +572,22 @@ fn bench_cmd(cli: &Cli, a: &BenchArgs, diag: &Diag) -> Result<u8> {
         BenchReport::new(&cfg, &suite, a.judge, exec, None)
     };
     bench::finalize(&mut report, baseline.as_ref(), Gates { fail_under: a.fail_under, max_drop: a.max_drop });
+    if !a.dry_run {
+        let history_dir = if a.no_history { None } else { cfg.history_dir.as_ref() };
+        if let Some(dir) = history_dir {
+            match history::record_bench(dir, &report) {
+                Ok(entry) => {
+                    diag.info(&format!("recorded history entry {}", entry.display()));
+                    report.history_entry = Some(entry.display().to_string());
+                }
+                Err(e) => {
+                    let msg = format!("benchmark not recorded in history: {e}");
+                    diag.warn(&msg);
+                    report.warnings.push(msg);
+                }
+            }
+        }
+    }
     for w in &report.warnings {
         diag.warn(w);
     }
@@ -1204,6 +1227,20 @@ fn history_cmd(cli: &Cli, a: &HistoryArgs) -> Result<u8> {
                     v["request"] = request;
                     v["report"] = report;
                     output::to_json(&v)?
+                }
+                _ if report["command"] == "bench" => {
+                    let s = &report["summary"];
+                    format!(
+                        "id: {id}\ntimestamp: {}\ncommand: bench\nsuite: {} ({} case(s))\nstatus: {}\nruns: {}, passed: {}, pass rate: {:.3}\nincomplete: {}\n",
+                        request["timestamp"].as_str().unwrap_or("-"),
+                        request["suite"]["name"].as_str().unwrap_or("-"),
+                        request["suite"]["cases"].as_u64().unwrap_or(0),
+                        report["status"].as_str().unwrap_or("-"),
+                        s["runs"].as_u64().unwrap_or(0),
+                        s["passed"].as_u64().unwrap_or(0),
+                        s["pass_rate"].as_f64().unwrap_or(0.0),
+                        report["incomplete"].as_bool().unwrap_or(false)
+                    )
                 }
                 _ => {
                     let primary = report["artifacts"]

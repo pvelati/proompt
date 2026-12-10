@@ -37,6 +37,9 @@ proompt bench --baseline bench.json --max-drop 0.1 --fail-under 0.8 --github-ann
   entries, so `--repeats N` still records N samples. Only responses that parse are stored. `--seed N` asks the server for
   reproducible sampling, when it supports that.
 - All `generate` search options apply per case: `--strategy`, `--candidates`, `--rounds`, `--preset`.
+- `--history DIR` stores the completed benchmark in the file-based run history (`--no-history` skips it).
+  The entry's `request.json` holds suite metadata and `report.json` holds the full bench report; dry runs
+  are not recorded.
 
 ## Suite format
 

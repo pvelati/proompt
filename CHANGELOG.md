@@ -36,7 +36,8 @@ All notable changes to this project are documented here. The format follows
 - `bench` command: benchmarks the optimizer on a JSON Lines suite (built-in synthetic suite included) with
   offline assertions, optional judge scores, `--repeats`, baselines with regression and model-drift
   detection, `--fail-under`/`--max-drop` gates, JUnit XML, and GitHub annotations. Instructions are never
-  executed. See `docs/BENCHMARK.md`.
+  executed. See `docs/BENCHMARK.md`. Bench runs can be stored in the run history with `--history DIR` (or
+  `[history] dir`) and skipped with `--no-history`; reports gain `history_entry`.
 - `compare` (pairwise judge preference in both orders, to expose position bias), `calibrate` (judge
   agreement with human labels: accuracy, F1, kappa, AUC, best threshold), and `batch` (JSON Lines of
   commands in, JSON Lines of results out).

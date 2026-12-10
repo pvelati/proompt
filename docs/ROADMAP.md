@@ -67,9 +67,9 @@ Ordered by value:
    as a new dependency), `equals`, and `max-lines`. Add a `"schema": 1` header to suite files.
 3. **Built-in suite coverage (done).** The synthetic suite has a context-injection case
    (`not-contains` on a unique canary) and at least one `optimize` case for each instruction type.
-4. **Report consistency (in progress).** `validate` and `evaluate` fill `prompt_hash` (also per file for
-   `--path`); `bundle` already hashes the generated primary artifact. Remaining: record bench runs in the
-   history index.
+4. **Report consistency (done).** `validate` and `evaluate` fill `prompt_hash` (also per file for `--path`);
+   `bundle` already hashes the generated primary artifact. Bench runs are recorded in the history index,
+   with suite metadata in `request.json` and the full report in `report.json`.
 5. **CLI module split.** Move the command handlers out of `src/cli.rs` into `src/commands/*.rs` with no
    change in behaviour. This keeps the rule in GOAL.md section 5 that business logic does not depend on
    CLI parsing. See docs/ARCHITECTURE.md, "Known debt".
