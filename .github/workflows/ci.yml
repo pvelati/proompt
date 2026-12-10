@@ -203,7 +203,24 @@ jobs:
           tag="$GITHUB_REF_NAME"
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "$tag" --generate-notes
-          mapfile -t files < <(find dist -type f | sort)
+          # Each artifact dir dist/proompt-standalone-<target>/ holds one binary named
+          # `proompt` (linux/macos) or `proompt.exe` (windows). Give each a unique,
+          # platform-identifying asset name so the upload has no colliding basenames.
+          rm -rf assets
+          mkdir -p assets
+          for dir in dist/proompt-standalone-*/; do
+            [ -d "$dir" ] || continue
+            target="$(basename "$dir")"
+            target="${target#proompt-standalone-}"
+            for file in "$dir"*; do
+              [ -f "$file" ] || continue
+              case "$file" in
+                *.exe) cp "$file" "assets/proompt-$target.exe" ;;
+                *) cp "$file" "assets/proompt-$target" ;;
+              esac
+            done
+          done
+          mapfile -t files < <(find assets -type f | sort)
           gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"
 
   oci:
@@ -219,6 +236,10 @@ jobs:
       run:
         shell: bash
     steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Download the Linux standalone binaries of this run
         env:
           GH_TOKEN: ${{ github.token }}
