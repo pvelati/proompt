@@ -10,7 +10,7 @@ owner before any work starts).
 
 ## M0: v0.1 MVP (done)
 
-Covers GOAL.md sections 1 to 27.
+Covers the full MVP scope.
 
 - `generate`, `optimize`, `validate`, `models`, `config`, with the `single` and `refine` strategies.
 - Five instruction types, the 499-character limit and the `/goal` rules.
@@ -33,13 +33,13 @@ See CHANGELOG `[Unreleased]`.
 
 | step | acceptance |
 |------|------------|
-| Create the private repository `pvelati/proompt` with personal credentials (REPO.txt) | it exists and is private |
+| Create the private repository `pvelati/proompt` with personal credentials | it exists and is private |
 | First push of `main`, with history already reviewed (no secrets, personal data or build artefacts) | `gitleaks git` is clean |
 | Every `ci.yml` job is green: lint, five native targets, coverage, secrets, nix | all checks pass |
-| Apply the REPO.txt settings (topics, security features such as secret scanning) | the settings are visible in the repository |
+| Apply the repository settings (topics, security features such as secret scanning) | the settings are visible in the repository |
 
 All steps are complete: the repository is private, `gitleaks git` is clean, every `ci.yml` job is green,
-and the REPO.txt settings are applied. There are no webhooks, releases or collaborators unless the owner
+and the repository settings are applied. There are no webhooks, releases or collaborators unless the owner
 asks for them.
 
 ## M3: Live validation on local hardware (next, manual)
@@ -74,7 +74,7 @@ Ordered by value:
    `bundle` already hashes the generated primary artifact. Bench runs are recorded in the history index,
    with suite metadata in `request.json` and the full report in `report.json`.
 5. **CLI module split.** Move the command handlers out of `src/cli.rs` into `src/commands/*.rs` with no
-   change in behaviour. This keeps the rule in GOAL.md section 5 that business logic does not depend on
+   change in behaviour. This keeps the invariant that business logic does not depend on
    CLI parsing. See docs/ARCHITECTURE.md, "Known debt".
 6. **Bounded parallel bench.** `--jobs N` with `std::thread::scope`, results ordered by case ID, and the
    shared budget enforced with atomics.
@@ -84,7 +84,7 @@ Ordered by value:
 
 ## M5: v1.0 public release (needs approval)
 
-These are the REPO.txt public release criteria:
+These are the public release criteria:
 
 - The MVP acceptance criteria pass, CI is green, a security review is done, and the history has been
   reviewed.
