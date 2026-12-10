@@ -81,6 +81,7 @@
             pkgs.clippy
             pkgs.cargo-audit
             pkgs.gitleaks
+            pkgs.mdbook
           ];
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
         };

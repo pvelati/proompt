@@ -6,6 +6,9 @@
 /result
 /result-*
 
+# mdBook build output
+/book
+
 # Local configuration (may contain credentials)
 /config.toml
 *.local.toml

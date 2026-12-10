@@ -1,0 +1,12 @@
+[book]
+title = "Proompt"
+authors = ["Paolo Velati"]
+description = "Local-first CLI that generates and optimizes AI instructions for OpenAI-compatible models"
+src = "docs"
+
+[build]
+build-dir = "book"
+
+[output.html]
+git-repository-url = "https://github.com/pvelati/proompt"
+edit-url-template = "https://github.com/pvelati/proompt/edit/main/docs/{path}"
