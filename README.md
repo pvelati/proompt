@@ -13,7 +13,7 @@ other models, variants, and LoRAs.
 Proompt is written in safe Rust. It has no telemetry and makes no network requests other than the ones you
 configure.
 
-> Status: v0.1 MVP. Private development; not yet released. Licensed under Apache-2.0.
+> Status: v0.1.0 released. Licensed under Apache-2.0.
 
 ## MVP capabilities
 

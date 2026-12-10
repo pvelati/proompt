@@ -4,11 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-Nothing has been released yet, so all changes are collected under [Unreleased].
 Pushing a `v*` tag builds the standalone binaries and publishes a GitHub Release;
 the released version then gets a dated section in this file.
 
 ## [Unreleased]
+
+## [0.1.0] - 2026-12-10
 
 ### Added
 
