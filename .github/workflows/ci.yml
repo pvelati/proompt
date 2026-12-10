@@ -112,9 +112,10 @@ jobs:
         include:
           - { name: linux-x86_64, os: ubuntu-24.04, target: x86_64-unknown-linux-musl, exe: proompt, musl: true, rustflags: "-C link-arg=-static" }
           - { name: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, exe: proompt, musl: true, rustflags: "-C link-arg=-static" }
-          - { name: windows-x86_64, os: windows-2025, target: x86_64-pc-windows-msvc, exe: proompt.exe, static_crt: true, rustflags: "-C target-feature=+crt-static" }
-          - { name: windows-aarch64, os: windows-11-arm, target: aarch64-pc-windows-msvc, exe: proompt.exe, static_crt: true, rustflags: "-C target-feature=+crt-static" }
-          - { name: macos-aarch64, os: macos-15, target: aarch64-apple-darwin, exe: proompt }
+          # v0.1.0 is Linux-only for now: windows + macOS are skipped because the
+          # macOS-arm64 hosted runners are capacity-constrained (that job was
+          # cancelled on 5 straight attempts). Both Linux musl targets stay because
+          # the multi-arch container image needs x86_64 + aarch64. Revisit for v0.2.0.
     defaults:
       run:
         shell: bash
