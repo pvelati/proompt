@@ -3,10 +3,11 @@
 Proompt generates and optimizes instructions for a **target model profile**. A profile describes one
 model *and* one serving variant: capabilities, quantization, adapter metadata, and the instruction
 guidance that is appended to the generator prompt. Profiles live at
-`models/<family>/<variant>/profile.toml` in this repository and are compiled into the binary. The
-mechanics (selection, inheritance, overrides, `PROOMPT_MODELS_DIR`) are documented in the
-[Model profiles](../README.md#model-profiles) section of the README; this page is the catalog of
-everything that ships, plus practical notes on how model differences affect prompt engineering.
+`models/<family>/<variant>/profile.toml` in this repository and are compiled into the binary. Selecting
+a profile and overriding its capabilities is described in [Configuration](CONFIGURATION.md); this page
+is the catalog of everything that ships, with the `profile.toml` format, inheritance, and
+`PROOMPT_MODELS_DIR` covered in [Adding a profile](#adding-a-profile-for-another-model-variant-or-lora),
+plus practical notes on how model differences affect prompt engineering.
 
 Run `proompt models --list` to see every available profile (built-in plus any external ones), and
 `proompt models` to inspect the selected profile with the provenance of each capability value.
