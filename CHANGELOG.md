@@ -17,6 +17,8 @@ the released version then gets a dated section in this file.
   Windows x86_64/aarch64, and macOS binaries (system libraries only). The `standalone` CI job builds
   them on manual runs (workflow artifacts) and on `v*` tags, where they are published in a GitHub
   Release. The Nix package is unchanged.
+- Container image (OCI): `v*` tags also publish `ghcr.io/pvelati/proompt` for `linux/amd64` and
+  `linux/arm64`, built `FROM scratch` from the same verified static Linux binary (`docker/Dockerfile`).
 - Model profiles under `models/<family>/<variant>/profile.toml`, with built-in Qwen4-35B-A3B and Inkling 2
   Mini variants, inheritance via `extends`, capability provenance, model-specific guidance, quantization and
   descriptive LoRA adapter metadata. Select with `[target] profile`; add or override profiles with

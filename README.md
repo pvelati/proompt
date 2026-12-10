@@ -90,6 +90,17 @@ musl; Windows: static CRT; macOS: needs nothing beyond the macOS system librarie
 The `standalone` CI job builds them: manual workflow runs upload them as workflow artifacts
 (30-day retention); pushing a `v*` tag additionally publishes them in a GitHub Release.
 
+Container image (OCI) — `v*` tags also publish `ghcr.io/pvelati/proompt` for `linux/amd64` and
+`linux/arm64`. The image is `FROM scratch` and packages the same verified static Linux binary, so it
+has no shell, libc, or other runtime dependencies:
+
+```sh
+docker run --rm ghcr.io/pvelati/proompt:v0.1.0 --version
+# generate/optimize/evaluate need a reachable OpenAI-compatible endpoint. For a model on the Docker
+# host, add --network host (Linux); otherwise pass --base-url or PROOMPT_BASE_URL pointing at it.
+docker run --rm -i --network host ghcr.io/pvelati/proompt:v0.1.0 generate --input "..."
+```
+
 With Nix (no global Rust needed):
 
 ```sh
