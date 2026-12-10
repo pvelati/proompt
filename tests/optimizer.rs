@@ -311,6 +311,6 @@ fn optimize_mode_sends_existing_instruction() {
     let body = server.requests()[0].json();
     assert!(body["messages"][0]["content"].as_str().unwrap().contains("existing instruction"));
     assert!(body["messages"][1]["content"].as_str().unwrap().contains("<instruction>"));
-    assert!(out.warnings.iter().any(|w| w.contains("not enforced")));
+    assert!(out.warnings.iter().any(|w| w.contains("prompt-level guidance")));
     assert!(!out.reasoning.enforced);
 }

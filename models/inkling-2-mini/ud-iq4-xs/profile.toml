@@ -1,0 +1,6 @@
+schema_version = 1
+id = "inkling-2-mini/ud-iq4-xs"
+extends = "inkling-2-mini/base"
+display_name = "Inkling 2 Mini (Unsloth UD-IQ4_XS)"
+quantization = "Unsloth UD-IQ4_XS"
+notes = "Dynamic 4-bit GGUF for machines with about 24 GB of memory."

@@ -1,0 +1,6 @@
+schema_version = 1
+id = "inkling-2-mini/ud-q4-k-xl"
+extends = "inkling-2-mini/base"
+display_name = "Inkling 2 Mini (Unsloth UD-Q4_K_XL)"
+quantization = "Unsloth UD-Q4_K_XL"
+notes = "Dynamic 4-bit GGUF recommended by Unsloth for machines with about 32 GB of memory."

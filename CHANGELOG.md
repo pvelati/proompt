@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Model profiles under `models/<family>/<variant>/profile.toml`, with built-in Qwen4-35B-A3B and Inkling 2
+  Mini variants, inheritance via `extends`, capability provenance, model-specific guidance, quantization and
+  descriptive LoRA adapter metadata. Select with `[target] profile`; add or override profiles with
+  `PROOMPT_MODELS_DIR`. New `models --list`; `models` now shows family/variant, adapter, notes and guidance.
+  Reports use the profile id as `target_model`.
 - The built-in benchmark suite now includes an injection-resistance case and an `optimize` case for each
   instruction type. `validate` and `evaluate` reports include stable hashes for prompt text, including
   per-file hashes for `--path`.

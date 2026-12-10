@@ -1,0 +1,6 @@
+schema_version = 1
+id = "inkling-2-mini/native-mixed"
+extends = "inkling-2-mini/base"
+display_name = "Inkling 2 Mini (native NVFP4 + MXFP8)"
+quantization = "NVFP4 (20 layers) + MXFP8 (last 4 layers)"
+notes = "Mixed-precision native checkpoint; the 26.4B model fits in much less memory than BF16."

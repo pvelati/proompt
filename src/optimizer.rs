@@ -269,7 +269,7 @@ pub fn build_system_prompt(cfg: &Config, req: &OptimizeRequest) -> String {
         s.push_str(&format!("- Style: {v}\n"));
     }
     s.push_str("\nTarget-model guidance:\n");
-    for g in target.guidance() {
+    for g in &target.guidance {
         s.push_str(&format!("- {g}\n"));
     }
     s.push_str("\nControls:\n");

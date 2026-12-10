@@ -26,6 +26,7 @@ pub const ENV_GENERATOR_MODEL: &str = "PROOMPT_GENERATOR_MODEL";
 pub const ENV_API_KEY: &str = "PROOMPT_API_KEY";
 pub const ENV_TIMEOUT_SECS: &str = "PROOMPT_TIMEOUT_SECS";
 pub const ENV_HISTORY_DIR: &str = "PROOMPT_HISTORY_DIR";
+pub const ENV_MODELS_DIR: &str = "PROOMPT_MODELS_DIR";
 pub const ENV_JUDGE_API_KEY: &str = "TYPESAFE_API_KEY";
 pub const ENV_JUDGE_BASE_URL: &str = "PROOMPT_JUDGE_BASE_URL";
 pub const DEFAULT_JUDGE_BASE_URL: &str = "https://api.typesafe.ai/v1";
@@ -293,6 +294,7 @@ pub struct EnvOverrides {
     pub api_key: Option<Secret>,
     pub timeout_secs: Option<String>,
     pub history_dir: Option<PathBuf>,
+    pub models_dir: Option<PathBuf>,
     pub judge_api_key: Option<Secret>,
     pub judge_base_url: Option<String>,
 }
@@ -309,6 +311,7 @@ impl EnvOverrides {
             api_key: get(ENV_API_KEY).map(Secret::new),
             timeout_secs: get(ENV_TIMEOUT_SECS),
             history_dir: get(ENV_HISTORY_DIR).map(PathBuf::from),
+            models_dir: get(ENV_MODELS_DIR).map(PathBuf::from),
             judge_api_key: get(ENV_JUDGE_API_KEY).map(Secret::new),
             judge_base_url: get(ENV_JUDGE_BASE_URL),
         }
@@ -469,7 +472,7 @@ fn resolve(file: FileConfig, source: Option<PathBuf>, env: &EnvOverrides, cli: &
         return Err(Error::Config("temperature must be between 0.0 and 2.0".into()));
     }
 
-    let target = ModelProfile::with_overrides(file.target);
+    let target = ModelProfile::resolve(file.target, env.models_dir.as_deref())?;
     if target.provider_model.trim().is_empty() {
         return Err(Error::Config("target.provider_model must not be empty".into()));
     }

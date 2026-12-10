@@ -1,0 +1,23 @@
+schema_version = 1
+id = "inkling-2-mini/base"
+family = "inkling-2-mini"
+variant = "base"
+display_name = "Inkling 2 Mini (base)"
+provider_model = "inkling-2-mini"
+native_reasoning_control = true
+context_window = 1048576
+max_output_tokens = 65536
+structured_output = true
+notes = "Nominal model-card capabilities. Inkling 2 Mini is weak at many simultaneous constraints and can loop when reasoning; keep instructions focused."
+sources = [
+  "https://thinkingmachines.ai/model/inkling-2-mini",
+  "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
+]
+guidance = [
+  "Keep the instruction short and focused; split complex work into sequential steps.",
+  "Limit simultaneous constraints and restate the few that matter most.",
+  "State an explicit stop condition and output limit to avoid repetitive reasoning.",
+  "Ask the model to verify factual claims against provided context and to say when unsure.",
+  "Use English unless another language is explicitly required.",
+  "Prefer concrete, checkable requirements over broad quality adjectives.",
+]

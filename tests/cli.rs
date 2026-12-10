@@ -172,14 +172,14 @@ fn generate_json_follows_schema() {
     assert_eq!(v["command"], "generate");
     assert_eq!(v["status"], "ok");
     assert_eq!(v["instruction_type"], "user");
-    assert_eq!(v["target_model"], "qwen4-35b-a3b");
+    assert_eq!(v["target_model"], "qwen4-35b-a3b/base");
     assert_eq!(v["artifacts"][0]["name"], "USER.md");
     assert_eq!(v["artifacts"][0]["role"], "primary");
     assert_eq!(v["validation"]["valid"], true);
     assert_eq!(v["controls"]["reasoning"], "high");
     assert_eq!(v["controls"]["depth"], "deep");
     assert_eq!(v["reasoning"]["enforced"], false);
-    assert_eq!(v["reasoning"]["native_control"]["source"], "unknown");
+    assert_eq!(v["reasoning"]["native_control"]["source"], "configured");
     assert_eq!(v["usage"]["requests"], 1);
     assert_eq!(v["usage"]["total_tokens"]["kind"], "reported");
     assert_eq!(v["stop_reason"], "validated");
@@ -187,7 +187,7 @@ fn generate_json_follows_schema() {
     assert!(v["estimated_prompt_tokens"]["value"].as_u64().unwrap() > 0);
     assert!(v["error"].is_null());
     // Diagnostics go to stderr, never stdout.
-    assert!(stderr(&o).contains("not enforced"));
+    assert!(stderr(&o).contains("prompt-level guidance"));
 }
 
 #[test]
@@ -378,13 +378,14 @@ fn budget_exhaustion_exits_7() {
 }
 
 #[test]
-fn models_reports_unknown_capabilities_and_checks_endpoint() {
+fn models_reports_profile_capabilities_and_checks_endpoint() {
     let h = home();
     let o = run(h.path(), &["models"], &[], None);
     assert_eq!(o.status.code(), Some(0));
     let out = stdout(&o);
     assert!(out.contains("Qwen4-35B-A3B"));
-    assert!(out.contains("native reasoning control: unknown"));
+    assert!(out.contains("qwen4-35b-a3b/base"));
+    assert!(out.contains("native reasoning control: true (configured)"));
     assert!(out.contains("not checked"));
 
     let server = MockServer::start(vec![MockResponse::ok(r#"{"data":[{"id":"qwen4-35b-a3b"}]}"#)]);
@@ -400,6 +401,65 @@ fn models_reports_unknown_capabilities_and_checks_endpoint() {
     assert_eq!(v["target"]["availability"]["source"], "verified");
     assert_eq!(v["generator"]["availability"]["listed"], false);
     assert_eq!(v["target"]["profile"]["quantization"]["source"], "unknown");
+}
+
+#[test]
+fn models_list_and_external_profiles_work() {
+    let h = home();
+    let models = h.path().join("models");
+    let profile_dir = models.join("qwen4-35b-a3b").join("house-lora");
+    std::fs::create_dir_all(&profile_dir).unwrap();
+    std::fs::write(
+        profile_dir.join("profile.toml"),
+        "schema_version = 1\nid = \"qwen4-35b-a3b/house-lora\"\nextends = \"qwen4-35b-a3b/base\"\ndisplay_name = \"House Qwen LoRA\"\nprovider_model = \"house-qwen\"\nquantization = \"GGUF Q5_K_M\"\nadapter = \"house-style-v3\"\nguidance = [\"Follow the synthetic house style.\"]\n",
+    )
+    .unwrap();
+    let models = models.to_str().unwrap();
+
+    let o = run(h.path(), &["models", "--list", "--format", "json"], &[("PROOMPT_MODELS_DIR", models)], None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let v = json(&o);
+    let profiles = v["profiles"].as_array().unwrap();
+    assert!(profiles.iter().any(|p| p == "qwen4-35b-a3b/base"));
+    assert!(profiles.iter().any(|p| p == "inkling-2-mini/base"));
+    assert!(profiles.iter().any(|p| p == "qwen4-35b-a3b/house-lora"));
+
+    let o = run(h.path(), &["models", "--list"], &[("PROOMPT_MODELS_DIR", models)], None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(out.contains("qwen4-35b-a3b/base"));
+    assert!(out.contains("inkling-2-mini/base"));
+    assert!(out.contains("qwen4-35b-a3b/house-lora"));
+    assert!(out.contains("models directory:"));
+    let o = run(h.path(), &["models", "--list"], &[], None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(stdout(&o).contains("built-in profiles only"));
+
+    let config_dir = h.path().join("xdg").join("proompt");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(config_dir.join("config.toml"), "[target]\nprofile = \"qwen4-35b-a3b/house-lora\"\n").unwrap();
+    let o = run(h.path(), &["models", "--format", "json"], &[("PROOMPT_MODELS_DIR", models)], None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let v = json(&o);
+    let profile = &v["target"]["profile"];
+    assert_eq!(profile["id"], "qwen4-35b-a3b/house-lora");
+    assert_eq!(profile["display_name"], "House Qwen LoRA");
+    assert_eq!(profile["provider_model"], "house-qwen");
+    assert_eq!(profile["adapter"], "house-style-v3");
+    assert_eq!(profile["quantization"]["value"], "GGUF Q5_K_M");
+    assert_eq!(profile["context_window"]["value"], 1_048_576);
+    assert_eq!(profile["guidance"], serde_json::json!(["Follow the synthetic house style."]));
+}
+
+#[test]
+fn unknown_model_profile_is_a_config_error() {
+    let h = home();
+    let config_dir = h.path().join("xdg").join("proompt");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(config_dir.join("config.toml"), "[target]\nprofile = \"missing/base\"\n").unwrap();
+    let o = run(h.path(), &["models"], &[], None);
+    assert_eq!(o.status.code(), Some(3));
+    assert!(stderr(&o).contains("unknown model profile"));
 }
 
 #[test]

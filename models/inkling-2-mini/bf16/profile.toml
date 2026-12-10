@@ -1,0 +1,5 @@
+schema_version = 1
+id = "inkling-2-mini/bf16"
+extends = "inkling-2-mini/base"
+display_name = "Inkling 2 Mini (BF16)"
+quantization = "BF16"

@@ -78,6 +78,9 @@ Ordered by value:
    CLI parsing. See docs/ARCHITECTURE.md, "Known debt".
 6. **Bounded parallel bench.** `--jobs N` with `std::thread::scope`, results ordered by case ID, and the
    shared budget enforced with atomics.
+7. **Model profile library (done).** `models/<family>/<variant>/profile.toml` with built-in Qwen4-35B-A3B and
+   Inkling 2 Mini variants, `extends` inheritance, capability provenance, model-specific guidance,
+   quantization/LoRA metadata, `PROOMPT_MODELS_DIR` for external profiles, and `models --list`.
 
 ## M5: v1.0 public release (needs approval)
 

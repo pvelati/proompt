@@ -1,0 +1,5 @@
+schema_version = 1
+id = "inkling-2-mini/gguf-q8-0"
+extends = "inkling-2-mini/base"
+display_name = "Inkling 2 Mini (GGUF Q8_0)"
+quantization = "GGUF Q8_0"

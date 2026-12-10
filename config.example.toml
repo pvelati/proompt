@@ -19,14 +19,20 @@ temperature = 0.2
 allow_remote = false
 
 [target]
-# The single built-in target profile is Qwen4-35B-A3B.
-# Capabilities stay "unknown" unless you configure them here.
+# Target profile: <family>/<variant>. Built-in families include
+# qwen4-35b-a3b/* and inkling-2-mini/*. Run `proompt models --list` to see all
+# profiles. Profiles live in models/<family>/<variant>/profile.toml and can be
+# extended or overridden with PROOMPT_MODELS_DIR.
+profile = "qwen4-35b-a3b/base"
+# Provider name sent to the endpoint; defaults to the family name.
 provider_model = "qwen4-35b-a3b"
+# Explicit values override the profile. Omit them to keep profile capabilities.
 # native_reasoning_control = true
 # context_window = 32768
 # max_output_tokens = 8192
 # structured_output = true
 # quantization = "Q4"
+# adapter = "my-lora"   # descriptive metadata only; Proompt never loads adapters
 
 [optimization]
 reasoning = "auto"      # off | low | medium | high | auto

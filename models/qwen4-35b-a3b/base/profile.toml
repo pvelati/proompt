@@ -1,0 +1,20 @@
+schema_version = 1
+id = "qwen4-35b-a3b/base"
+family = "qwen4-35b-a3b"
+variant = "base"
+display_name = "Qwen4-35B-A3B (base)"
+provider_model = "qwen4-35b-a3b"
+native_reasoning_control = true
+context_window = 1048576
+max_output_tokens = 131072
+structured_output = true
+notes = "Nominal model-card capabilities. The serving stack and quantization may reduce them; set [target] overrides to match your deployment."
+sources = ["https://huggingface.co/Qwen/Qwen4-35B-A3B"]
+guidance = [
+  "Put the core task in the first sentence.",
+  "Use short, direct, imperative sentences.",
+  "Group requirements and constraints as compact bullet points or labelled sections.",
+  "State the expected output format and an explicit length limit; Qwen4 tends to elaborate.",
+  "Avoid filler, politeness phrases, and repeated instructions.",
+  "Avoid contradictory or ambiguous instructions.",
+]

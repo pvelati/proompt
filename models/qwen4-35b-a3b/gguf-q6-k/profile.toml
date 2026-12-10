@@ -1,0 +1,5 @@
+schema_version = 1
+id = "qwen4-35b-a3b/gguf-q6-k"
+extends = "qwen4-35b-a3b/base"
+display_name = "Qwen4-35B-A3B (GGUF Q6_K)"
+quantization = "GGUF Q6_K"

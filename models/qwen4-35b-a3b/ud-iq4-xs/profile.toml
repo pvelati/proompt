@@ -1,0 +1,6 @@
+schema_version = 1
+id = "qwen4-35b-a3b/ud-iq4-xs"
+extends = "qwen4-35b-a3b/base"
+display_name = "Qwen4-35B-A3B (Unsloth UD-IQ4_XS)"
+quantization = "Unsloth UD-IQ4_XS"
+notes = "Dynamic 4-bit GGUF recommended by Unsloth for machines with about 24 GB of memory."

@@ -42,7 +42,7 @@ These hold for every command. Tests protect them; do not weaken them.
 | module          | responsibility |
 |-----------------|----------------|
 | `config`        | Loads TOML, YAML or JSON config, the environment, and CLI overrides (precedence CLI > env > file > defaults). Holds `Preset` and the control enums. |
-| `model`         | The built-in Qwen4-35B-A3B profile. Each capability records its source: `unknown`, `configured` or `verified`. |
+| `model`         | Built-in and external `models/<family>/<variant>/profile.toml` profiles with inheritance, capability provenance (`unknown`, `configured`, `verified`), model-specific guidance, quantization and adapter metadata. |
 | `provider`      | Blocking OpenAI-compatible client with the endpoint policy, `seed`, the reported model, and the optional verbatim request/response cache. |
 | `tokens`        | Reported versus estimated token accounting (one token per three bytes). |
 | `validation`    | Character limit, `/goal` rules and NUL checks. Pure functions. |

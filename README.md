@@ -1,10 +1,11 @@
 # Proompt
 
 Proompt is a local-first command-line tool that generates and optimizes AI instructions (prompts) for
-OpenAI-compatible models. It starts with a built-in target profile for **Qwen4-35B-A3B**, and the target
-model can be configured for other models and model variants through the `[target]` table. It uses a model
-you run locally behind an OpenAI-compatible HTTP API, such as Ollama, llama.cpp `llama-server`, vLLM, or
-LM Studio.
+OpenAI-compatible models. It ships with model profiles for **Qwen4-35B-A3B** and **Inkling 2 Mini**,
+including common quantization and serving variants. Each profile carries capabilities and model-specific
+instruction guidance; profiles can be extended or replaced for other models, variants, and LoRAs. Proompt
+uses a model you run locally behind an OpenAI-compatible HTTP API, such as Ollama, llama.cpp
+`llama-server`, vLLM, or LM Studio.
 
 Proompt is written in safe Rust. It has no telemetry and makes no network requests other than the ones you
 configure.
@@ -52,8 +53,9 @@ configure.
 - `compare`: asks the judge which of two instructions is better, in both orders to expose position bias.
 - `calibrate`: measures how well judge scores agree with your own good/bad labels.
 - `batch`: runs many commands from JSON Lines and prints one JSON result per line.
-- `models`: shows the target model profile (starting with the built-in Qwen4-35B-A3B profile), including
-  where each capability value came from. `--check` asks the endpoint which models it serves.
+- `models`: shows the selected target model profile, its capabilities and guidance, including where each
+  capability value came from. `--list` lists built-in and external profiles; `--check` asks the endpoint
+  which models it serves.
 - `config show|path|init`: inspect configuration or create a safe initial file.
 - Text, Markdown, and stable JSON output (see [docs/JSON_SCHEMA.md](docs/JSON_SCHEMA.md)).
 
@@ -216,11 +218,70 @@ limits:
 | `PROOMPT_API_KEY`          | optional bearer token (environment only)      |
 | `PROOMPT_TIMEOUT_SECS`     | request timeout in seconds (1 to 3600)        |
 | `PROOMPT_HISTORY_DIR`      | enable the file-based run history in this dir |
+| `PROOMPT_MODELS_DIR`       | directory with external model profiles        |
 | `TYPESAFE_API_KEY`         | Jev judge API key (environment only)          |
 | `PROOMPT_JUDGE_BASE_URL`   | Jev judge base URL (default TypeSafe cloud)   |
 
 API keys are accepted **only** from the environment. A configuration file that contains `api_key` is
 rejected, and `config show` prints only whether a key is set.
+
+## Model profiles
+
+A target profile describes one model *and* one serving variant. Profiles live at
+`models/<family>/<variant>/profile.toml`:
+
+```text
+models/
+  qwen4-35b-a3b/
+    base/profile.toml
+    gguf-q4-k-m/profile.toml
+    fp8/profile.toml
+  inkling-2-mini/
+    base/profile.toml
+    native-mixed/profile.toml
+```
+
+Built-in profiles are compiled into the binary, so no models directory is required. The default is
+`qwen4-35b-a3b/base`. Select a profile in the configuration file:
+
+```toml
+[target]
+profile = "qwen4-35b-a3b/gguf-q4-k-m"
+provider_model = "qwen4-35b-a3b"  # optional; defaults to the profile value
+# Explicit values override the profile and are reported as "configured".
+# context_window = 32768
+# max_output_tokens = 8192
+# adapter = "house-style-v3"
+```
+
+List what is available with `proompt models --list`, and inspect the selected profile with
+`proompt models` (or `--format json`). `target_model` in reports is the profile id, so changing the variant
+is visible in reports, history, and benchmark drift checks.
+
+Profile files use schema version 1. A family `base` profile normally defines the capabilities and guidance;
+variant files are short and inherit the rest:
+
+```toml
+schema_version = 1
+id = "qwen4-35b-a3b/house-lora"
+extends = "qwen4-35b-a3b/base"
+display_name = "House Qwen LoRA"
+provider_model = "house-qwen-q4"
+quantization = "GGUF Q5_K_M"
+adapter = "house-style-v3"
+guidance = ["Follow the house style guide. Keep answers under 150 words."]
+notes = "Internal fine-tune; lower factual recall than the base model."
+sources = ["internal model card"]
+```
+
+`profile.toml` fields are `schema_version`, `id`, `extends`, `family`, `variant`, `display_name`,
+`provider_model`, `native_reasoning_control`, `context_window`, `max_output_tokens`, `structured_output`,
+`quantization`, `adapter`, `guidance`, `notes`, and `sources`. `adapter` is descriptive metadata only:
+Proompt never loads or applies LoRA adapters. To add a profile without rebuilding, set
+`PROOMPT_MODELS_DIR` to a directory with the same layout; an external profile overrides a built-in profile
+with the same id. Capabilities from profiles are documented defaults reported as `configured`, not values
+verified against your endpoint. Use the `[target]` overrides when your runtime exposes a smaller context or
+output limit.
 
 ## Run history
 
@@ -331,8 +392,8 @@ PROOMPT_BASE_URL=http://127.0.0.1:1234/v1 proompt generate --input "..."
 Proompt calls `POST {base_url}/chat/completions` (non-streaming) and `GET {base_url}/models`. The generator
 model (`--model`) and the target model profile (`[target]`) are separate. For example, a smaller local
 model can write prompts for a larger target, and the target profile can describe another model or a
-different variant of the same model. Qwen4-35B-A3B is the first built-in profile, not the only supported
-target.
+different variant of the same model. Built-in profiles cover Qwen4-35B-A3B and Inkling 2 Mini; additional
+models can be added under `PROOMPT_MODELS_DIR`.
 
 ## Direct agent integration
 
@@ -372,12 +433,12 @@ See [SECURITY.md](SECURITY.md).
 ## Known limitations
 
 - **Live verification is manual and not part of CI.** The ignored `tests/live.rs` suite has been run against
-  a local Qwen4-35B-A3B endpoint, but CI uses a mocked HTTP endpoint. Every model capability (native
-  reasoning control, context window, maximum output, structured output, quantization) is reported as
-  `unknown` unless you configure it. Configured values are reported as `configured`, never `verified`.
-  Quantization is never inferred from model names.
-- **The built-in guidance consists of general Qwen-family heuristics** and has not been systematically
-  evaluated for output quality. `bench` measures instruction properties, not how well the target model
+  a local Qwen4-35B-A3B endpoint, but CI uses a mocked HTTP endpoint. Profile capabilities come from public
+  model documentation and are reported as `configured`, never `verified`. Your serving stack or quantization
+  may impose smaller limits; use `[target]` overrides to match the deployment. Quantization is never inferred
+  from model names.
+- **Profile guidance has not been systematically evaluated for output quality.** Qwen4 and Inkling 2 Mini
+  use different heuristics, but `bench` measures instruction properties, not how well the target model
   follows them. Proompt makes no claims of measured improvement.
 - **Reasoning control is applied only as prompt guidance** and is always reported as `enforced: false`.
   No provider-specific reasoning parameters are sent.
@@ -395,8 +456,9 @@ See [SECURITY.md](SECURITY.md).
 - **The Jev judge has not been tested against the live TypeSafe API.** The request and response shapes
   follow the public documentation and are tested with a mock. Its rubric and the 0.7 default threshold are
   starting points, not calibrated for your prompts.
-- Qwen4-35B-A3B is the first built-in target profile. Other OpenAI-compatible models and variants can be
-  targeted through `[target]` overrides, but dedicated per-model profiles and guidance are not built in yet.
+- Built-in profiles cover Qwen4-35B-A3B and Inkling 2 Mini variants. Other OpenAI-compatible models can be
+  targeted by adding a profile under `PROOMPT_MODELS_DIR`; a custom profile is only as accurate as the
+  capabilities and guidance you put in it.
 
 ## Development
 

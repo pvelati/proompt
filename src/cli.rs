@@ -19,6 +19,7 @@ use proompt::hash::content_hash;
 use proompt::history;
 use proompt::input::{self, InputFormat, MAX_CONTEXT_FILES};
 use proompt::judge::{self, Judge, Judgement, Preference, DEFAULT_MIN_CONFIDENCE};
+use proompt::model::ModelProfile;
 use proompt::optimizer::{self, ArtifactRole, ContextDoc, Estimate, Mode, OptimizeRequest, Outcome, MAX_CANDIDATES};
 use proompt::output::{self, FileValidation, Format, Report};
 use proompt::provider::{display_url, HttpProvider};
@@ -381,6 +382,9 @@ pub struct ModelsArgs {
     /// Query the endpoint's /models list to verify model availability
     #[arg(long)]
     pub check: bool,
+    /// List built-in and external model profiles without loading the configuration
+    #[arg(long, conflicts_with = "check")]
+    pub list: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1267,6 +1271,40 @@ fn history_cmd(cli: &Cli, a: &HistoryArgs) -> Result<u8> {
 }
 
 fn models(cli: &Cli, a: &ModelsArgs, diag: &Diag) -> Result<u8> {
+    if a.list {
+        let env = EnvOverrides::from_process();
+        let ids = ModelProfile::available(env.models_dir.as_deref());
+        match cli.format {
+            Format::Json => {
+                let value = json!({
+                    "schema_version": proompt::JSON_SCHEMA_VERSION,
+                    "proompt_version": proompt::VERSION,
+                    "command": "models",
+                    "status": "ok",
+                    "profiles": ids,
+                    "models_dir": env.models_dir.as_ref().map(|p| p.display().to_string()),
+                });
+                print_stdout(&output::to_json(&value)?)?;
+            }
+            Format::Text | Format::Markdown => {
+                let mut text = format!("target profiles ({}):\n", ids.len());
+                for id in ids {
+                    text.push_str(&format!("  {id}\n"));
+                }
+                match &env.models_dir {
+                    Some(dir) => text.push_str(&format!(
+                        "models directory: {} (external profiles override built-in profiles with the same id)\n",
+                        dir.display()
+                    )),
+                    None => text.push_str(
+                        "models directory: none (built-in profiles only; set PROOMPT_MODELS_DIR to add more)\n",
+                    ),
+                }
+                print_stdout(&text)?;
+            }
+        }
+        return Ok(0);
+    }
     let cfg = load_config(cli, CliOverrides { generator_model: cli.model.clone(), ..Default::default() })?;
     let mut listed: Option<Vec<String>> = None;
     if a.check {
@@ -1322,10 +1360,12 @@ fn models_text(cfg: &Config, v: &serde_json::Value) -> String {
         Some(false) => "NOT listed by endpoint (verified)",
         None => "not checked (use --check)",
     };
-    format!(
-        "{} ({}) [built-in profile]\n  provider model:           {}\n  availability:             {}\n  native reasoning control: {}\n  context window:           {}\n  max output tokens:        {}\n  structured output:        {}\n  quantization:             {}\ngenerator model: {}\n  availability:             {}\n",
+    let mut text = format!(
+        "{} ({}) [target profile]\n  family/variant:           {}/{}\n  provider model:           {}\n  availability:             {}\n  native reasoning control: {}\n  context window:           {}\n  max output tokens:        {}\n  structured output:        {}\n  quantization:             {}\n  adapter:                  {}\n",
         t.id,
         t.display_name,
+        t.family,
+        t.variant,
         t.provider_model,
         avail("target"),
         cap_str(&t.native_reasoning_control),
@@ -1333,9 +1373,21 @@ fn models_text(cfg: &Config, v: &serde_json::Value) -> String {
         cap_str(&t.max_output_tokens),
         cap_str(&t.structured_output),
         cap_str(&t.quantization),
+        t.adapter.as_deref().unwrap_or("none"),
+    );
+    if let Some(notes) = &t.notes {
+        text.push_str(&format!("  notes:                    {notes}\n"));
+    }
+    text.push_str("  guidance:\n");
+    for line in &t.guidance {
+        text.push_str(&format!("    - {line}\n"));
+    }
+    text.push_str(&format!(
+        "generator model: {}\n  availability:             {}\n",
         cfg.provider.generator_model,
         avail("generator"),
-    )
+    ));
+    text
 }
 
 fn config_target_path(cli: &Cli) -> Result<PathBuf> {

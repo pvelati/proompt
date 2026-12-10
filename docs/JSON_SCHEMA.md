@@ -55,7 +55,7 @@ listed here is always present, and absent values are `null`.
 | `command`                 | string                     | `generate`, `optimize`, `bundle`, `validate`, `evaluate`      |
 | `status`                  | string                     | `ok` or `error`                                               |
 | `instruction_type`        | string \| null             | `natural`, `system`, `user`, `project`, `goal`                |
-| `target_model`            | string \| null             | target profile id (`qwen4-35b-a3b`)                           |
+| `target_model`            | string \| null             | target profile id (`qwen4-35b-a3b/base`)                      |
 | `generator_model`         | string \| null             | model name sent to the endpoint                               |
 | `artifacts`               | Artifact[]                 | empty when no valid instruction was produced                  |
 | `validation`              | Validation \| null         | validation of the primary prompt                              |
@@ -302,9 +302,11 @@ run `batch` (even behind global flags) and cannot set `--format`. The parent's `
   "endpoint": "http://127.0.0.1:11434",
   "target": {
     "profile": {
-      "id": "qwen4-35b-a3b", "display_name": "Qwen4-35B-A3B", "provider_model": "qwen4-35b-a3b",
-      "native_reasoning_control": Capability, "context_window": Capability,
-      "max_output_tokens": Capability, "structured_output": Capability, "quantization": Capability
+      "id": "qwen4-35b-a3b/base", "family": "qwen4-35b-a3b", "variant": "base",
+      "display_name": "Qwen4-35B-A3B (base)", "provider_model": "qwen4-35b-a3b",
+      "adapter": null, "native_reasoning_control": Capability, "context_window": Capability,
+      "max_output_tokens": Capability, "structured_output": Capability, "quantization": Capability,
+      "guidance": ["..."], "notes": "...", "sources": ["..."]
     },
     "availability": { "listed": true | false | null, "source": "verified" | "unknown" }
   },
@@ -313,6 +315,9 @@ run `batch` (even behind global flags) and cannot set `--format`. The parent's `
 ```
 
 `availability` is `verified` only after `--check` has queried `GET /models`.
+
+`models --list --format json` returns `profiles` (built-in and external ids, sorted) and `models_dir`
+(string or null) without loading the configuration or contacting an endpoint.
 
 ## `history list` / `history show`
 

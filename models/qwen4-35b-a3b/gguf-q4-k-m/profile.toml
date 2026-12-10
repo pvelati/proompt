@@ -1,0 +1,6 @@
+schema_version = 1
+id = "qwen4-35b-a3b/gguf-q4-k-m"
+extends = "qwen4-35b-a3b/base"
+display_name = "Qwen4-35B-A3B (GGUF Q4_K_M)"
+quantization = "GGUF Q4_K_M"
+notes = "4-bit GGUF variant; expect lower quality than BF16/FP8 on nuanced instructions."
