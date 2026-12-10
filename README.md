@@ -367,15 +367,19 @@ See [SECURITY.md](SECURITY.md).
 
 ## Known limitations
 
-- **No live verification against Qwen4-35B-A3B.** All tests use a mocked HTTP endpoint. Every model
-  capability (native reasoning control, context window, maximum output, structured output, quantization)
-  is reported as `unknown` unless you configure it. Configured values are reported as `configured`, never
-  `verified`. Quantization is never inferred from model names.
-- **The Qwen-specific guidance consists of general heuristics** and has not been benchmarked against a live
-  model. `bench` measures instruction properties, not how well the target model follows them. Proompt makes
-  no claims of measured improvement.
+- **Live verification is manual and not part of CI.** The ignored `tests/live.rs` suite has been run against
+  a local Qwen4-35B-A3B endpoint, but CI uses a mocked HTTP endpoint. Every model capability (native
+  reasoning control, context window, maximum output, structured output, quantization) is reported as
+  `unknown` unless you configure it. Configured values are reported as `configured`, never `verified`.
+  Quantization is never inferred from model names.
+- **The Qwen-specific guidance consists of general heuristics** and has not been systematically evaluated
+  for output quality. `bench` measures instruction properties, not how well the target model follows them.
+  Proompt makes no claims of measured improvement.
 - **Reasoning control is applied only as prompt guidance** and is always reported as `enforced: false`.
   No provider-specific reasoning parameters are sent.
+- **Reasoning models may exhaust `max_output_tokens` before producing content.** If a model spends the whole
+  completion budget on hidden reasoning, Proompt retries and then exits with validation code 6. Raise
+  `--max-output-tokens` (for example, to `8192`) for reasoning-heavy models.
 - **Token counts are estimates** unless the provider reports them. The heuristic is one token per three
   UTF-8 bytes, so budget enforcement is conservative but not exact. If the provider does not report
   completion usage, the full `max_tokens` is charged.
