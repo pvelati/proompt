@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="Proompt" width="112">
+</p>
+
 # Proompt
 
 Proompt is a local-first command-line tool that generates and optimizes AI instructions (prompts) for
@@ -467,10 +471,21 @@ See [SECURITY.md](SECURITY.md).
   be targeted by adding a profile under `PROOMPT_MODELS_DIR`; a custom profile is only as accurate as the
   capabilities and guidance you put in it.
 
+## Documentation
+
+| Document | Contents |
+|----------|----------|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design, module map, and invariants |
+| [docs/MODELS.md](docs/MODELS.md) | Model profile catalog; how variants, quants, and LoRAs affect prompts |
+| [docs/BENCHMARK.md](docs/BENCHMARK.md) | Benchmark suite, gates, and baselines |
+| [docs/CI.md](docs/CI.md) | CI integration examples |
+| [docs/JSON_SCHEMA.md](docs/JSON_SCHEMA.md) | Stable JSON output schema |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Milestones and planned work |
+
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Changes are tracked in [CHANGELOG.md](CHANGELOG.md). The design is
-described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and planned work in [docs/ROADMAP.md](docs/ROADMAP.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md); changes are tracked in [CHANGELOG.md](CHANGELOG.md) and planned
+work in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## License
 

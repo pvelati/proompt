@@ -18,6 +18,8 @@
 /prompts/
 *.tmp
 *.proompt-tmp*
+/.proompt/
+benchmarks/cache/
 
 # Editor and OS state
 .vscode/
