@@ -1,8 +1,10 @@
 # Proompt
 
-Proompt is a local-first command-line tool that generates and optimizes AI instructions (prompts) for the
-**Qwen4-35B-A3B** model. It uses a model you run locally behind an OpenAI-compatible HTTP API, such as
-Ollama, llama.cpp `llama-server`, vLLM, or LM Studio.
+Proompt is a local-first command-line tool that generates and optimizes AI instructions (prompts) for
+OpenAI-compatible models. It starts with a built-in target profile for **Qwen4-35B-A3B**, and the target
+model can be configured for other models and model variants through the `[target]` table. It uses a model
+you run locally behind an OpenAI-compatible HTTP API, such as Ollama, llama.cpp `llama-server`, vLLM, or
+LM Studio.
 
 Proompt is written in safe Rust. It has no telemetry and makes no network requests other than the ones you
 configure.
@@ -50,8 +52,8 @@ configure.
 - `compare`: asks the judge which of two instructions is better, in both orders to expose position bias.
 - `calibrate`: measures how well judge scores agree with your own good/bad labels.
 - `batch`: runs many commands from JSON Lines and prints one JSON result per line.
-- `models`: shows the built-in Qwen4-35B-A3B profile, including where each capability value came from.
-  `--check` asks the endpoint which models it serves.
+- `models`: shows the target model profile (starting with the built-in Qwen4-35B-A3B profile), including
+  where each capability value came from. `--check` asks the endpoint which models it serves.
 - `config show|path|init`: inspect configuration or create a safe initial file.
 - Text, Markdown, and stable JSON output (see [docs/JSON_SCHEMA.md](docs/JSON_SCHEMA.md)).
 
@@ -328,7 +330,9 @@ PROOMPT_BASE_URL=http://127.0.0.1:1234/v1 proompt generate --input "..."
 
 Proompt calls `POST {base_url}/chat/completions` (non-streaming) and `GET {base_url}/models`. The generator
 model (`--model`) and the target model profile (`[target]`) are separate. For example, a smaller local
-model can write prompts that target Qwen4-35B-A3B.
+model can write prompts for a larger target, and the target profile can describe another model or a
+different variant of the same model. Qwen4-35B-A3B is the first built-in profile, not the only supported
+target.
 
 ## Direct agent integration
 
@@ -372,9 +376,9 @@ See [SECURITY.md](SECURITY.md).
   reasoning control, context window, maximum output, structured output, quantization) is reported as
   `unknown` unless you configure it. Configured values are reported as `configured`, never `verified`.
   Quantization is never inferred from model names.
-- **The Qwen-specific guidance consists of general heuristics** and has not been systematically evaluated
-  for output quality. `bench` measures instruction properties, not how well the target model follows them.
-  Proompt makes no claims of measured improvement.
+- **The built-in guidance consists of general Qwen-family heuristics** and has not been systematically
+  evaluated for output quality. `bench` measures instruction properties, not how well the target model
+  follows them. Proompt makes no claims of measured improvement.
 - **Reasoning control is applied only as prompt guidance** and is always reported as `enforced: false`.
   No provider-specific reasoning parameters are sent.
 - **Reasoning models may exhaust `max_output_tokens` before producing content.** If a model spends the whole
@@ -391,7 +395,8 @@ See [SECURITY.md](SECURITY.md).
 - **The Jev judge has not been tested against the live TypeSafe API.** The request and response shapes
   follow the public documentation and are tested with a mock. Its rubric and the 0.7 default threshold are
   starting points, not calibrated for your prompts.
-- One target model profile (Qwen4-35B-A3B) is built in. Other targets are out of scope for v0.1.
+- Qwen4-35B-A3B is the first built-in target profile. Other OpenAI-compatible models and variants can be
+  targeted through `[target]` overrides, but dedicated per-model profiles and guidance are not built in yet.
 
 ## Development
 
