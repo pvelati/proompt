@@ -110,10 +110,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux-x86_64, os: ubuntu-24.04, target: x86_64-unknown-linux-musl, exe: proompt, musl: true }
-          - { name: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, exe: proompt, musl: true }
-          - { name: windows-x86_64, os: windows-2025, target: x86_64-pc-windows-msvc, exe: proompt.exe, static_crt: true }
-          - { name: windows-aarch64, os: windows-11-arm, target: aarch64-pc-windows-msvc, exe: proompt.exe, static_crt: true }
+          - { name: linux-x86_64, os: ubuntu-24.04, target: x86_64-unknown-linux-musl, exe: proompt, musl: true, rustflags: "-C link-arg=-static" }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, exe: proompt, musl: true, rustflags: "-C link-arg=-static" }
+          - { name: windows-x86_64, os: windows-2025, target: x86_64-pc-windows-msvc, exe: proompt.exe, static_crt: true, rustflags: "-C target-feature=+crt-static" }
+          - { name: windows-aarch64, os: windows-11-arm, target: aarch64-pc-windows-msvc, exe: proompt.exe, static_crt: true, rustflags: "-C target-feature=+crt-static" }
           - { name: macos-aarch64, os: macos-15, target: aarch64-apple-darwin, exe: proompt }
     defaults:
       run:
@@ -148,7 +148,7 @@ jobs:
           fi
       - name: cargo build --release (standalone)
         env:
-          RUSTFLAGS: ${{ matrix.static_crt && '-C target-feature=+crt-static' || '' }}
+          RUSTFLAGS: ${{ matrix.rustflags }}
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Verify standalone linking and smoke test
         env:
@@ -156,7 +156,12 @@ jobs:
         run: |
           bin=target/${{ matrix.target }}/release/${{ matrix.exe }}
           if [ '${{ matrix.musl }}' = 'true' ]; then
-            file "$bin" | grep -q 'statically linked'
+            info=$(file "$bin")
+            echo "$info"
+            case "$info" in
+              *"statically linked"*) ;;
+              *) echo "error: the binary is not statically linked: $info" >&2; exit 1 ;;
+            esac
             if ldd "$bin" 2>/dev/null; then
               echo "error: the binary is dynamically linked" >&2
               exit 1
