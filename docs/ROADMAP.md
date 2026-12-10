@@ -29,7 +29,7 @@ See CHANGELOG `[Unreleased]`.
 - `bench`, with a built-in suite, baselines, drift detection, gates and JUnit output, plus `batch`.
 - Line coverage of 96%, enforced at 95% in CI.
 
-## M2: Private repository and first green CI (needs approval)
+## M2: Private repository and first green CI (done)
 
 | step | acceptance |
 |------|------------|
@@ -38,7 +38,9 @@ See CHANGELOG `[Unreleased]`.
 | Every `ci.yml` job is green: lint, five native targets, coverage, secrets, nix | all checks pass |
 | Apply the REPO.txt settings (topics, security features such as secret scanning) | the settings are visible in the repository |
 
-There are no webhooks, releases or collaborators unless the owner asks for them.
+All steps are complete: the repository is private, `gitleaks git` is clean, every `ci.yml` job is green,
+and the REPO.txt settings are applied. There are no webhooks, releases or collaborators unless the owner
+asks for them.
 
 ## M3: Live validation on local hardware (next, manual)
 
