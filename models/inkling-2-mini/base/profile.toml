@@ -10,7 +10,7 @@ max_output_tokens = 65536
 structured_output = true
 notes = "Nominal model-card capabilities. Inkling 2 Mini is weak at many simultaneous constraints and can loop when reasoning; keep instructions focused."
 sources = [
-  "https://thinkingmachines.ai/model/inkling-2-mini",
+  "https://thinkingmachines.ai/news/inkling-2-mini/",
   "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
 ]
 guidance = [

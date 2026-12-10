@@ -34,7 +34,16 @@ fn run(home: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&str>) ->
     }
     let mut child = cmd.spawn().expect("spawn proompt");
     if let Some(text) = stdin {
-        child.stdin.take().expect("stdin").write_all(text.as_bytes()).expect("write stdin");
+        let mut handle = child.stdin.take().expect("stdin");
+        // The child may exit before draining stdin (for example, `batch` refuses
+        // to run inside a batch item up front). A broken pipe is then an
+        // expected outcome, not a test error; the assertions below still check
+        // the exit code and output.
+        match handle.write_all(text.as_bytes()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+            Err(e) => panic!("write stdin: {e}"),
+        }
     }
     child.wait_with_output().expect("wait")
 }

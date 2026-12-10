@@ -1,11 +1,10 @@
 # Proompt
 
 Proompt is a local-first command-line tool that generates and optimizes AI instructions (prompts) for
-OpenAI-compatible models. It ships with model profiles for **Qwen4-35B-A3B** and **Inkling 2 Mini**,
-including common quantization and serving variants. Each profile carries capabilities and model-specific
-instruction guidance; profiles can be extended or replaced for other models, variants, and LoRAs. Proompt
-uses a model you run locally behind an OpenAI-compatible HTTP API, such as Ollama, llama.cpp
-`llama-server`, vLLM, or LM Studio.
+OpenAI-compatible models. It uses a model you run locally behind an OpenAI-compatible HTTP API, such as
+Ollama, llama.cpp `llama-server`, vLLM, or LM Studio. Each target model is described by a profile that
+carries capabilities and model-specific instruction guidance; profiles can be extended or replaced for
+other models, variants, and LoRAs.
 
 Proompt is written in safe Rust. It has no telemetry and makes no network requests other than the ones you
 configure.
@@ -227,6 +226,14 @@ rejected, and `config show` prints only whether a key is set.
 
 ## Model profiles
 
+| Family | Profiles | Context window | Max output | Prompt-engineering emphasis |
+|--------|----------|----------------|------------|-----------------------------|
+| Qwen4-35B-A3B (`qwen4-35b-a3b`) | 9: base, bf16, fp8, gguf-q4-k-m, gguf-q6-k, gguf-q8-0, nvfp4, ud-q4-k-xl, ud-iq4-xs | 1,048,576 | 131,072 | verbose model: explicit length limits and compact structure |
+| Inkling 2 Mini (`inkling-2-mini`) | 9: base, native-mixed, bf16, gguf-q4-k-m, gguf-q6-k, gguf-q8-0, nvfp4, ud-q4-k-xl, ud-iq4-xs | 1,048,576 | 65,536 | looped transformer: few simultaneous constraints, explicit stop conditions |
+
+The full catalog, per-variant notes and quantizations, and a practical answer to "do variants/quants/LoRAs
+change prompt engineering?" are in [docs/MODELS.md](docs/MODELS.md).
+
 A target profile describes one model *and* one serving variant. Profiles live at
 `models/<family>/<variant>/profile.toml`:
 
@@ -392,8 +399,8 @@ PROOMPT_BASE_URL=http://127.0.0.1:1234/v1 proompt generate --input "..."
 Proompt calls `POST {base_url}/chat/completions` (non-streaming) and `GET {base_url}/models`. The generator
 model (`--model`) and the target model profile (`[target]`) are separate. For example, a smaller local
 model can write prompts for a larger target, and the target profile can describe another model or a
-different variant of the same model. Built-in profiles cover Qwen4-35B-A3B and Inkling 2 Mini; additional
-models can be added under `PROOMPT_MODELS_DIR`.
+different variant of the same model. Built-in profiles are cataloged in [docs/MODELS.md](docs/MODELS.md);
+additional models can be added under `PROOMPT_MODELS_DIR`.
 
 ## Direct agent integration
 
@@ -456,8 +463,8 @@ See [SECURITY.md](SECURITY.md).
 - **The Jev judge has not been tested against the live TypeSafe API.** The request and response shapes
   follow the public documentation and are tested with a mock. Its rubric and the 0.7 default threshold are
   starting points, not calibrated for your prompts.
-- Built-in profiles cover Qwen4-35B-A3B and Inkling 2 Mini variants. Other OpenAI-compatible models can be
-  targeted by adding a profile under `PROOMPT_MODELS_DIR`; a custom profile is only as accurate as the
+- Built-in profiles are cataloged in [docs/MODELS.md](docs/MODELS.md). Other OpenAI-compatible models can
+  be targeted by adding a profile under `PROOMPT_MODELS_DIR`; a custom profile is only as accurate as the
   capabilities and guidance you put in it.
 
 ## Development

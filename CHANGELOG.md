@@ -12,7 +12,8 @@ All notable changes to this project are documented here. The format follows
   Mini variants, inheritance via `extends`, capability provenance, model-specific guidance, quantization and
   descriptive LoRA adapter metadata. Select with `[target] profile`; add or override profiles with
   `PROOMPT_MODELS_DIR`. New `models --list`; `models` now shows family/variant, adapter, notes and guidance.
-  Reports use the profile id as `target_model`.
+  Reports use the profile id as `target_model`. The full catalog and guidance on how variants, quants, and
+  LoRAs affect prompt engineering are in `docs/MODELS.md`.
 - The built-in benchmark suite now includes an injection-resistance case and an `optimize` case for each
   instruction type. `validate` and `evaluate` reports include stable hashes for prompt text, including
   per-file hashes for `--path`.
