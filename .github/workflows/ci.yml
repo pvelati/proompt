@@ -144,5 +144,5 @@ jobs:
         run: nix flake check -L
       - name: nix build
         run: nix build -L .#default --no-link
-      - name: nix-shell
-        run: nix-shell --run 'cargo --version'
+      - name: nix develop
+        run: nix develop --command cargo --version

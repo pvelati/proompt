@@ -208,9 +208,14 @@ fn bench_status(status: BenchStatus) -> &'static str {
 }
 
 fn bench_preview(report: &BenchReport) -> String {
+    // Put the numbers first: a long suite path must not push the rate past the preview limit.
     format!(
-        "suite {}: {} case(s), {} run(s), {} passed, pass rate {:.3}",
-        report.suite.name, report.summary.cases, report.summary.runs, report.summary.passed, report.summary.pass_rate
+        "{} case(s), {} run(s), {} case(s) passed, case pass rate {:.3} - suite {}",
+        report.summary.cases,
+        report.summary.runs,
+        report.summary.case_passes,
+        report.summary.case_pass_rate,
+        report.suite.name
     )
 }
 
@@ -352,6 +357,10 @@ mod tests {
                 runs: 2,
                 passed: 1,
                 pass_rate: 0.5,
+                case_passes: 1,
+                case_pass_rate: 0.5,
+                pass_rate_ci_low: Some(0.0945),
+                pass_rate_ci_high: Some(0.9055),
                 valid_rate: 1.0,
                 mean_quality: None,
                 mean_chars: None,
@@ -381,6 +390,11 @@ mod tests {
         assert_eq!(listing.entries[0].instruction_type, None);
         assert!(listing.entries[0].preview.contains("synthetic"));
         assert!(listing.entries[0].preview.contains("pass rate 0.500"));
+        let mut long = bench_report();
+        long.suite.name = "x".repeat(500);
+        let p = preview(&bench_preview(&long));
+        assert!(p.contains("case pass rate 0.500"), "{p}");
+        assert!(p.chars().count() <= PREVIEW_CHARS);
 
         let (request, report) = show(&h, &listing.entries[0].id).unwrap();
         assert_eq!(request["command"], "bench");

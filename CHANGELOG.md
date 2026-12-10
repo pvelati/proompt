@@ -38,6 +38,9 @@ All notable changes to this project are documented here. The format follows
   detection, `--fail-under`/`--max-drop` gates, JUnit XML, and GitHub annotations. Instructions are never
   executed. See `docs/BENCHMARK.md`. Bench runs can be stored in the run history with `--history DIR` (or
   `[history] dir`) and skipped with `--no-history`; reports gain `history_entry`.
+- Flake-resistant bench gates: with `--repeats N`, a case fails only when most repeats fail; `summary` gains
+  the case-level `case_pass_rate` and a 95% Wilson interval, gates and baseline deltas use the case-level
+  rate, and suites below 30 cases warn that their estimates are noisy.
 - `compare` (pairwise judge preference in both orders, to expose position bias), `calibrate` (judge
   agreement with human labels: accuracy, F1, kappa, AUC, best threshold), and `batch` (JSON Lines of
   commands in, JSON Lines of results out).
@@ -52,6 +55,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed (pre-release review)
 
+- Long suite paths no longer push the pass rate out of a bench history preview.
+- CI uses `nix develop` on macOS (the runner Bash is too old for `nix-shell`) and the provider test
+  accepts a Windows connection timeout as well as a refused connection.
 - `batch` could recurse when an item put a global flag before `batch` (for example `["-q", "batch"]`).
   Items are now parsed with the real argument parser, and children carry `PROOMPT_IN_BATCH=1`. The
   parent's `--model`, `--quiet` and `--verbose` are forwarded as well as `--config`.

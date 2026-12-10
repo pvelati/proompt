@@ -190,8 +190,11 @@ empty.
   "suite": { "name": "builtin:default" | "path/to/suite.jsonl", "hash": "fnv1a64:...", "cases": 11 },
   "generator_model": "...", "target_model": "qwen4-35b-a3b", "reported_models": ["..."],
   "controls": Controls, "judge": false,
-  "summary": { "cases": 11, "runs": 11, "passed": 9, "pass_rate": 0.818, "valid_rate": 1.0,
-               "mean_quality": 0.81 | null, "mean_chars": 312.4 | null, "requests": 14, "budget_used": 23000 },
+  "summary": { "cases": 11, "runs": 11, "passed": 9, "pass_rate": 0.818,
+               "case_passes": 9, "case_pass_rate": 0.818,
+               "pass_rate_ci_low": 0.482 | null, "pass_rate_ci_high": 0.971 | null,
+               "valid_rate": 1.0, "mean_quality": 0.81 | null, "mean_chars": 312.4 | null,
+               "requests": 14, "budget_used": 23000 },
   "runs": [ CaseRun ],
   "baseline": Comparison | null,
   "gate_failures": ["pass rate 0.800 is below --fail-under 0.900"],
@@ -201,6 +204,12 @@ empty.
   "history_entry": "/path/to/history/20260101T120000Z-0000" | null
 }
 ```
+
+`pass_rate` counts every run, so repeats count separately. `case_pass_rate` counts cases: a case passes when
+at least half of its repeats pass, so it fails only when most repeats fail. The gates use the case-level
+rate. `pass_rate_ci_low` and `pass_rate_ci_high` are the 95% Wilson score interval for `case_pass_rate`;
+both are `null` when no case ran. A suite with fewer than 30 cases adds a warning because its rate estimate
+is noisy.
 
 `status` is `failed` only when a gate failed (exit 6). `history_entry` is set when `--history` recorded the
 run. `incomplete` is true when `--max-total-tokens`
@@ -226,8 +235,8 @@ empty, and `estimate` is set.
   "model_drift": "..." | null }
 ```
 
-Rates and deltas cover only the cases present in both runs. `missing_cases` lists baseline cases that did
-not run this time.
+Rates and deltas cover only the cases present in both runs and use the case-level majority rule.
+`missing_cases` lists baseline cases that did not run this time.
 
 `--junit FILE` writes one `<testcase>` per run; a failed run gets a `<failure>` naming the failed assertions or the error.
 

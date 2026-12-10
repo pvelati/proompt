@@ -61,8 +61,9 @@ from calibration data.
 
 Ordered by value:
 
-1. **Flake-resistant gates.** With `--repeats N`, a case fails only when most of its repeats fail. Report
-   a Wilson interval for the pass rate, and warn when a suite has fewer than 30 cases.
+1. **Flake-resistant gates (done).** With `--repeats N`, a case fails only when most of its repeats fail
+   (ties pass). `summary.case_pass_rate` is the gate metric and has a 95% Wilson interval; suites with fewer
+   than 30 cases warn that the estimate is noisy.
 2. **More assertion types.** `regex` (needs the linear-time `regex` crate; it needs the owner's approval
    as a new dependency), `equals`, and `max-lines`. Add a `"schema": 1` header to suite files.
 3. **Built-in suite coverage (done).** The synthetic suite has a context-injection case

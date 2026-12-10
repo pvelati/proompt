@@ -26,7 +26,7 @@ proompt bench --baseline bench.json --max-drop 0.1 --fail-under 0.8 --github-ann
 ```
 
 - Exit `0` unless a gate fails (`--fail-under`, `--max-drop`): then exit `6`. Failed cases alone do not
-  change the exit code. Read `summary.pass_rate` or use a gate.
+  change the exit code. Read `summary.case_pass_rate` or use a gate.
 - `--max-total-tokens` stops starting new runs once the whole benchmark has used that much budget.
   `--total-token-budget` still limits each case run. A stopped run sets `incomplete: true`, and any gate
   then fails, because a partial run cannot prove the gate.
@@ -37,6 +37,11 @@ proompt bench --baseline bench.json --max-drop 0.1 --fail-under 0.8 --github-ann
   entries, so `--repeats N` still records N samples. Only responses that parse are stored. `--seed N` asks the server for
   reproducible sampling, when it supports that.
 - All `generate` search options apply per case: `--strategy`, `--candidates`, `--rounds`, `--preset`.
+- `--repeats N` measures stability. A case fails only when *most* of its repeats fail, so one flaky run
+  cannot flip the verdict when N is odd; an even split (for example 1 of 2) does not fail. The report keeps
+  every run in `runs` and adds `summary.case_pass_rate` plus its 95% Wilson interval. The gates and baseline
+  comparison use the case-level rate. Suites with fewer than 30 cases get a warning: the interval is wide
+  and small changes move the rate a lot.
 - `--history DIR` stores the completed benchmark in the file-based run history (`--no-history` skips it).
   The entry's `request.json` holds suite metadata and `report.json` holds the full bench report; dry runs
   are not recorded.
@@ -113,8 +118,8 @@ It is a starting point; your own suite should reflect your prompts.
 - `model_drift`, when the generator model name or the models reported by the endpoint differ. This is a
   warning, not a failure.
 
-`--max-drop D` fails when the pass rate is more than `D` below the baseline. It also fails when any
-baseline case did not run (or no case is shared), because a partial comparison cannot prove the gate.
+`--max-drop D` fails when the case-level pass rate is more than `D` below the baseline. It also fails when
+any baseline case did not run (or no case is shared), because a partial comparison cannot prove the gate.
 Refresh the baseline after renaming or removing cases.
 
 ## Related commands

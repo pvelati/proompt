@@ -1095,7 +1095,7 @@ fn bench_scores_cases_writes_reports_and_compares_with_a_baseline() {
     ] {
         assert!(text.contains(want), "{want}\n{text}");
     }
-    assert!(stderr(&o).contains("::error title=proompt bench gate::pass rate 0.000 is below --fail-under 0.400"));
+    assert!(stderr(&o).contains("::error title=proompt bench gate::case pass rate 0.000 is below --fail-under 0.400"));
     assert!(stderr(&o).contains("warning: model drift since the baseline"));
 
     // The budget cap stops the benchmark before the second run.
@@ -1357,12 +1357,28 @@ fn bench_repeats_are_sampled_separately_under_the_cache() {
     let cache = h.path().join("cache");
     let server = MockServer::start(vec![ok_candidate("Summarize in bullet points."), ok_candidate("Summarize.")]);
     let env = [("PROOMPT_BASE_URL", server.base_url.as_str())];
-    let args = ["bench", "--suite", suite.to_str().unwrap(), "--repeats", "2", "--cache", cache.to_str().unwrap()];
+    let args = [
+        "bench",
+        "--suite",
+        suite.to_str().unwrap(),
+        "--repeats",
+        "2",
+        "--cache",
+        cache.to_str().unwrap(),
+        "--fail-under",
+        "0.9",
+    ];
     for _ in 0..2 {
         let o = run(h.path(), &[&args[..], &["--format", "json"]].concat(), &env, None);
         assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
         let v = json(&o);
         assert_eq!((v["runs"][0]["passed"].as_bool(), v["runs"][1]["passed"].as_bool()), (Some(true), Some(false)));
+        // One pass and one fail tie, so the case passes even though half the runs failed.
+        assert_eq!(v["summary"]["pass_rate"], 0.5);
+        assert_eq!(v["summary"]["case_pass_rate"], 1.0);
+        assert_eq!(v["summary"]["case_passes"], 1);
+        assert!(v["summary"]["pass_rate_ci_low"].as_f64().unwrap() < 0.5);
+        assert!(v["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("below 30 cases")));
     }
     assert_eq!(server.requests().len(), 2, "one request per repeat, then both replayed from the cache");
 }

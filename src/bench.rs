@@ -19,6 +19,9 @@ use crate::search::{self, SearchOptions};
 use crate::suite::{AssertionResult, Case, CaseMode, JudgeScore, Status, Suite};
 use crate::validation::{char_count, InstructionType};
 
+/// Below this many cases, a pass-rate estimate is too noisy to gate on confidently.
+pub const MIN_STABLE_CASES: usize = 30;
+
 #[derive(Debug, Clone, Copy)]
 pub struct BenchOptions {
     pub repeats: u32,
@@ -61,7 +64,16 @@ pub struct Summary {
     pub cases: usize,
     pub runs: usize,
     pub passed: usize,
+    /// Run-level pass rate: every repeat counts separately.
     pub pass_rate: f64,
+    /// Cases where at least half of the repeats passed; a case fails only when most repeats fail.
+    pub case_passes: usize,
+    /// Case-level pass rate used by the gates.
+    pub case_pass_rate: f64,
+    /// Lower bound of the 95% Wilson interval for `case_pass_rate`.
+    pub pass_rate_ci_low: Option<f64>,
+    /// Upper bound of the 95% Wilson interval for `case_pass_rate`.
+    pub pass_rate_ci_high: Option<f64>,
     pub valid_rate: f64,
     pub mean_quality: Option<f64>,
     pub mean_chars: Option<f64>,
@@ -291,15 +303,51 @@ fn rate(part: usize, whole: usize) -> f64 {
     }
 }
 
+/// Per-case `(passed repeats, total repeats)`.
+fn case_tallies(runs: &[CaseRun]) -> BTreeMap<&str, (usize, usize)> {
+    let mut counts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for r in runs {
+        let e = counts.entry(r.case.as_str()).or_default();
+        e.0 += usize::from(r.passed);
+        e.1 += 1;
+    }
+    counts
+}
+
+/// A case fails only when most of its repeats fail; a tie passes.
+fn case_passed(passed: usize, total: usize) -> bool {
+    total > 0 && passed.saturating_mul(2) >= total
+}
+
+/// Two-sided 95% Wilson score interval for a binomial proportion.
+fn wilson(passed: usize, total: usize) -> Option<(f64, f64)> {
+    if total == 0 {
+        return None;
+    }
+    let n = total as f64;
+    let p = passed as f64 / n;
+    let z = 1.96;
+    let z2 = z * z;
+    let denominator = 1.0 + z2 / n;
+    let center = (p + z2 / (2.0 * n)) / denominator;
+    let margin = z * ((p * (1.0 - p) / n + z2 / (4.0 * n * n)).sqrt()) / denominator;
+    Some(((center - margin).max(0.0), (center + margin).min(1.0)))
+}
+
 pub fn summarize(runs: &[CaseRun]) -> Summary {
-    let mut cases: Vec<&str> = runs.iter().map(|r| r.case.as_str()).collect();
-    cases.dedup();
+    let tallies = case_tallies(runs);
+    let case_passes = tallies.values().filter(|(p, n)| case_passed(*p, *n)).count();
+    let interval = wilson(case_passes, tallies.len());
     let passed = runs.iter().filter(|r| r.passed).count();
     Summary {
-        cases: cases.len(),
+        cases: tallies.len(),
         runs: runs.len(),
         passed,
         pass_rate: rate(passed, runs.len()),
+        case_passes,
+        case_pass_rate: rate(case_passes, tallies.len()),
+        pass_rate_ci_low: interval.map(|(low, _)| low),
+        pass_rate_ci_high: interval.map(|(_, high)| high),
         valid_rate: rate(runs.iter().filter(|r| r.valid).count(), runs.len()),
         mean_quality: mean(runs.iter().filter_map(|r| r.quality)),
         mean_chars: mean(runs.iter().filter_map(|r| r.chars).map(|c| c as f64)),
@@ -309,13 +357,7 @@ pub fn summarize(runs: &[CaseRun]) -> Summary {
 }
 
 fn case_rates(runs: &[CaseRun]) -> BTreeMap<&str, f64> {
-    let mut counts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
-    for r in runs {
-        let e = counts.entry(r.case.as_str()).or_default();
-        e.0 += usize::from(r.passed);
-        e.1 += 1;
-    }
-    counts.into_iter().map(|(k, (p, n))| (k, rate(p, n))).collect()
+    case_tallies(runs).into_iter().map(|(k, (p, n))| (k, if case_passed(p, n) { 1.0 } else { 0.0 })).collect()
 }
 
 /// Distinct reported models across runs, in first-seen order.
@@ -357,8 +399,8 @@ pub fn compare(report: &BenchReport, base: &Baseline) -> Comparison {
     let (now_shared, base_shared) = (shared(&report.runs, &before), shared(&base.runs, &now));
     Comparison {
         compared_cases: now_shared.cases,
-        baseline_pass_rate: base_shared.pass_rate,
-        pass_rate_delta: now_shared.pass_rate - base_shared.pass_rate,
+        baseline_pass_rate: base_shared.case_pass_rate,
+        pass_rate_delta: now_shared.case_pass_rate - base_shared.case_pass_rate,
         quality_delta: match (now_shared.mean_quality, base_shared.mean_quality) {
             (Some(a), Some(b)) => Some(a - b),
             _ => None,
@@ -386,8 +428,9 @@ pub fn check_gates(report: &BenchReport, gates: Gates) -> Vec<String> {
         failures.push("the benchmark stopped early (--max-total-tokens); gates need a complete run".into());
     }
     if let Some(min) = gates.fail_under {
-        if report.summary.pass_rate < min {
-            failures.push(format!("pass rate {:.3} is below --fail-under {min:.3}", report.summary.pass_rate));
+        if report.summary.case_pass_rate < min {
+            failures
+                .push(format!("case pass rate {:.3} is below --fail-under {min:.3}", report.summary.case_pass_rate));
         }
     }
     if let (Some(_), Some(c)) = (gates.max_drop, &report.baseline) {
@@ -443,6 +486,16 @@ impl BenchReport {
 pub fn finalize(report: &mut BenchReport, baseline: Option<&Baseline>, gates: Gates) {
     if report.status == BenchStatus::DryRun {
         return;
+    }
+    let few_cases = report.suite.cases < MIN_STABLE_CASES;
+    if few_cases {
+        let warning = format!(
+            "suite has {} case(s); pass-rate estimates are noisy below {MIN_STABLE_CASES} cases",
+            report.suite.cases
+        );
+        if !report.warnings.contains(&warning) {
+            report.warnings.push(warning);
+        }
     }
     report.baseline = baseline.map(|b| compare(report, b));
     if let Some(c) = &report.baseline {
@@ -543,7 +596,12 @@ fn summary_lines(r: &BenchReport) -> Vec<String> {
         lines.push("status: dry run".into());
         return lines;
     }
+    let interval = match (s.pass_rate_ci_low, s.pass_rate_ci_high) {
+        (Some(low), Some(high)) => format!("95% CI {} to {}", pct(low), pct(high)),
+        _ => "95% CI n/a".into(),
+    };
     lines.extend([
+        format!("cases {}/{} passed ({}) | {interval}", s.case_passes, s.cases, pct(s.case_pass_rate)),
         format!(
             "passed {}/{} run(s) ({}) | valid {} | mean quality {} | mean chars {}",
             s.passed,
@@ -714,10 +772,58 @@ mod tests {
             summarize(&[run_of("a", 1, true, Some(0.8)), run_of("a", 2, false, None), run_of("b", 1, true, Some(0.6))]);
         assert_eq!((s.cases, s.runs, s.passed, s.requests, s.budget_used), (2, 3, 2, 3, 150));
         assert!((s.pass_rate - 2.0 / 3.0).abs() < 1e-9);
+        // One pass and one fail is a tie, so the case does not fail.
+        assert_eq!((s.case_passes, s.case_pass_rate), (2, 1.0));
         assert!((s.mean_quality.unwrap() - 0.7).abs() < 1e-9);
         assert_eq!(s.mean_chars, Some(100.0));
         let empty = summarize(&[]);
-        assert_eq!((empty.pass_rate, empty.mean_quality), (0.0, None));
+        assert_eq!((empty.pass_rate, empty.case_pass_rate, empty.mean_quality), (0.0, 0.0, None));
+        assert_eq!((empty.pass_rate_ci_low, empty.pass_rate_ci_high), (None, None));
+    }
+
+    #[test]
+    fn case_majority_and_wilson_interval() {
+        // 2 of 3 passes is a majority; 1 of 3 is not. Ties pass.
+        assert!(case_passed(2, 3) && !case_passed(1, 3) && case_passed(1, 2) && !case_passed(0, 0));
+        let s = summarize(&[
+            run_of("a", 1, true, None),
+            run_of("a", 2, false, None),
+            run_of("a", 3, false, None),
+            run_of("b", 1, true, None),
+            run_of("b", 2, true, None),
+        ]);
+        assert_eq!((s.cases, s.passed, s.case_passes), (2, 3, 1));
+        assert!((s.case_pass_rate - 0.5).abs() < 1e-9);
+        // The 95% Wilson interval for 1 of 2 covers 0.5 and stays inside [0, 1].
+        let (low, high) = wilson(1, 2).unwrap();
+        assert!(low > 0.0 && low < 0.5 && high > 0.5 && high < 1.0, "{low}..{high}");
+        let (five, _) = wilson(5, 10).unwrap();
+        assert!((five - 0.2366).abs() < 0.001, "{five}");
+        assert_eq!(wilson(0, 0), None);
+        assert_eq!((s.pass_rate_ci_low, s.pass_rate_ci_high), (Some(low), Some(high)));
+    }
+
+    #[test]
+    fn small_suites_get_one_warning() {
+        let mut r = report(vec![run_of("a", 1, true, None)]);
+        finalize(&mut r, None, Gates::default());
+        let warning = "suite has 2 case(s); pass-rate estimates are noisy below 30 cases";
+        assert_eq!(r.warnings.iter().filter(|w| *w == warning).count(), 1, "{:?}", r.warnings);
+        finalize(&mut r, None, Gates::default());
+        assert_eq!(r.warnings.iter().filter(|w| *w == warning).count(), 1, "{:?}", r.warnings);
+    }
+
+    #[test]
+    fn comparison_uses_case_majority() {
+        let base = report(vec![run_of("a", 1, true, None), run_of("a", 2, true, None), run_of("a", 3, false, None)]);
+        let base = Baseline::parse(&serde_json::to_string(&base).unwrap()).unwrap();
+        let now = report(vec![run_of("a", 1, true, None), run_of("a", 2, false, None), run_of("a", 3, false, None)]);
+        let c = compare(&now, &base);
+        assert_eq!(c.regressed_cases, ["a"]);
+        assert_eq!(c.pass_rate_delta, -1.0);
+        let tie = report(vec![run_of("a", 1, true, None), run_of("a", 2, false, None)]);
+        let base = Baseline::parse(&serde_json::to_string(&tie).unwrap()).unwrap();
+        assert!(compare(&tie, &base).regressed_cases.is_empty(), "a tie still passes");
     }
 
     #[test]

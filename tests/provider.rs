@@ -108,9 +108,14 @@ fn missing_usage_is_tolerated() {
 
 #[test]
 fn connection_refused_is_a_provider_error() {
-    let err = provider(&closed_port_url(), "2", false).chat("m", &msgs(), 16).unwrap_err();
-    assert!(matches!(err, Error::Provider(_)));
-    assert!(err.to_string().contains("cannot connect"));
+    let err = provider(&closed_port_url(), "5", false).chat("m", &msgs(), 16).unwrap_err();
+    // Some Windows runners report a connect timeout instead of a refused connection. Both are
+    // provider failures (exit 5); only the refused case can name the connection.
+    match &err {
+        Error::Provider(message) => assert!(message.contains("cannot connect"), "{err}"),
+        Error::Timeout(_) => {}
+        other => panic!("expected a provider or timeout error, got {other}"),
+    }
 }
 
 #[test]

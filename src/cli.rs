@@ -139,7 +139,7 @@ pub struct BenchArgs {
     /// Suite file (JSON Lines); default: the built-in suite
     #[arg(long, value_name = "FILE")]
     pub suite: Option<PathBuf>,
-    /// Run each case N times (1-20) to measure stability
+    /// Run each case N times (1-20); a case fails only when most repeats fail
     #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=20))]
     pub repeats: u32,
     /// Only run the first N cases
@@ -181,10 +181,10 @@ pub struct BenchArgs {
     /// Previous `bench --format json` report to compare against (regressions, model drift)
     #[arg(long, value_name = "FILE")]
     pub baseline: Option<PathBuf>,
-    /// Fail (exit 6) when the pass rate (0-1) is below this value
+    /// Fail (exit 6) when the case-level pass rate (0-1) is below this value
     #[arg(long, value_name = "RATE", value_parser = unit_interval)]
     pub fail_under: Option<f64>,
-    /// Fail (exit 6) when the pass rate drops more than D (0-1) below the baseline
+    /// Fail (exit 6) when the case-level pass rate drops more than D (0-1) below the baseline
     #[arg(long, value_name = "D", requires = "baseline", value_parser = unit_interval)]
     pub max_drop: Option<f64>,
     /// Also write the JSON report to FILE (replaced if it exists)
@@ -1231,7 +1231,7 @@ fn history_cmd(cli: &Cli, a: &HistoryArgs) -> Result<u8> {
                 _ if report["command"] == "bench" => {
                     let s = &report["summary"];
                     format!(
-                        "id: {id}\ntimestamp: {}\ncommand: bench\nsuite: {} ({} case(s))\nstatus: {}\nruns: {}, passed: {}, pass rate: {:.3}\nincomplete: {}\n",
+                        "id: {id}\ntimestamp: {}\ncommand: bench\nsuite: {} ({} case(s))\nstatus: {}\nruns: {}, passed: {}, pass rate: {:.3}\ncase pass rate: {:.3}\nincomplete: {}\n",
                         request["timestamp"].as_str().unwrap_or("-"),
                         request["suite"]["name"].as_str().unwrap_or("-"),
                         request["suite"]["cases"].as_u64().unwrap_or(0),
@@ -1239,6 +1239,7 @@ fn history_cmd(cli: &Cli, a: &HistoryArgs) -> Result<u8> {
                         s["runs"].as_u64().unwrap_or(0),
                         s["passed"].as_u64().unwrap_or(0),
                         s["pass_rate"].as_f64().unwrap_or(0.0),
+                        s["case_pass_rate"].as_f64().unwrap_or(0.0),
                         report["incomplete"].as_bool().unwrap_or(false)
                     )
                 }
