@@ -159,7 +159,7 @@ jobs:
             info=$(file "$bin")
             echo "$info"
             case "$info" in
-              *"statically linked"*) ;;
+              *"statically linked"*|*"static-pie linked"*) ;;
               *) echo "error: the binary is not statically linked: $info" >&2; exit 1 ;;
             esac
             if ldd "$bin" 2>/dev/null; then
