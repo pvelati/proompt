@@ -3,10 +3,13 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
-  # Manual runs additionally upload the per-platform binaries as short-lived
-  # workflow artifacts (visible only to repository members). Nothing is
-  # published as a release or package.
+  # Manual runs additionally build the standalone single-binary artifacts
+  # (Linux: statically linked musl, Windows: static CRT, macOS: system
+  # libraries only) and upload them as short-lived workflow artifacts
+  # (visible only to repository members). Pushing a `v*` tag builds the same
+  # artifacts and publishes them in a GitHub Release.
   workflow_dispatch:
 
 permissions:
@@ -22,6 +25,7 @@ env:
 jobs:
   lint:
     name: fmt, clippy, audit (Nix toolchain)
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -39,6 +43,7 @@ jobs:
         run: nix develop --command cargo audit
 
   build-test:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     name: build + test (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
@@ -93,7 +98,107 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # Release artifacts are single standalone binaries with no external runtime
+  # dependencies: Linux links statically against musl, Windows uses the static
+  # CRT, and the macOS binary needs nothing beyond the macOS system libraries.
+  standalone:
+    name: standalone binary (${{ matrix.name }})
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-24.04, target: x86_64-unknown-linux-musl, exe: proompt, musl: true }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, exe: proompt, musl: true }
+          - { name: windows-x86_64, os: windows-2025, target: x86_64-pc-windows-msvc, exe: proompt.exe, static_crt: true }
+          - { name: windows-aarch64, os: windows-11-arm, target: aarch64-pc-windows-msvc, exe: proompt.exe, static_crt: true }
+          - { name: macos-aarch64, os: macos-15, target: aarch64-apple-darwin, exe: proompt }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Rust (rustup, preinstalled on runner images)
+        run: |
+          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+          rustup default stable
+      - name: Install musl tools (Linux static builds)
+        if: matrix.musl
+        run: |
+          if ! command -v musl-gcc >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y musl-tools
+          fi
+      - name: Use the musl toolchain explicitly
+        if: matrix.musl
+        run: |
+          t=$(echo '${{ matrix.target }}' | tr 'a-z-' 'A-Z_')
+          echo "CARGO_TARGET_${t}_LINKER=musl-gcc" >> "$GITHUB_ENV"
+          echo "CC_${t}=musl-gcc" >> "$GITHUB_ENV"
+      - name: Ensure clang is on PATH (ring on Windows ARM64)
+        if: matrix.target == 'aarch64-pc-windows-msvc'
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            printf '%s\n' 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+          fi
+      - name: cargo build --release (standalone)
+        env:
+          RUSTFLAGS: ${{ matrix.static_crt && '-C target-feature=+crt-static' || '' }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Verify standalone linking and smoke test
+        env:
+          MSYS_NO_PATHCONV: "1" # keep "/goal" from being rewritten into a path by Git Bash
+        run: |
+          bin=target/${{ matrix.target }}/release/${{ matrix.exe }}
+          if [ '${{ matrix.musl }}' = 'true' ]; then
+            file "$bin" | grep -q 'statically linked'
+            if ldd "$bin" 2>/dev/null; then
+              echo "error: the binary is dynamically linked" >&2
+              exit 1
+            fi
+          fi
+          "$bin" --version
+          "$bin" validate --input "/goal Synthetic smoke test" --type goal --format json
+      - name: Upload standalone binary
+        # actions/upload-artifact v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: proompt-standalone-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/${{ matrix.exe }}
+          retention-days: 30
+          if-no-files-found: error
+
+  release:
+    name: publish GitHub release (v* tags)
+    needs: standalone
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download the standalone binaries of this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download '${{ github.run_id }}' --repo "$GITHUB_REPOSITORY" --dir dist
+      - name: Create or update the release and attach the binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "$tag" --generate-notes
+          mapfile -t files < <(find dist -type f | sort)
+          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"
+
   coverage:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     name: code coverage (>= 95% lines)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -111,6 +216,7 @@ jobs:
         run: cargo llvm-cov --locked --summary-only --fail-under-lines 95
 
   secrets:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     name: secret scanning
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -126,6 +232,7 @@ jobs:
         run: nix develop --command gitleaks git --redact --no-banner .
 
   nix:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     name: nix flake check + build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40

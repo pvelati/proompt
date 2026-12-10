@@ -76,6 +76,20 @@ workflow artifacts that are kept for 7 days. Nothing is published as a release o
 
 ## Installation
 
+Standalone binaries — a single file with no runtime dependencies (Linux: statically linked against
+musl; Windows: static CRT; macOS: needs nothing beyond the macOS system libraries):
+
+| Platform      | Artifact                            |
+|---------------|-------------------------------------|
+| Linux x86_64  | `proompt-x86_64-unknown-linux-musl` |
+| Linux aarch64 | `proompt-aarch64-unknown-linux-musl`|
+| Windows x86_64  | `proompt-x86_64-pc-windows-msvc.exe` |
+| Windows aarch64 | `proompt-aarch64-pc-windows-msvc.exe` |
+| macOS aarch64 | `proompt-aarch64-apple-darwin`      |
+
+The `standalone` CI job builds them: manual workflow runs upload them as workflow artifacts
+(30-day retention); pushing a `v*` tag additionally publishes them in a GitHub Release.
+
 With Nix (no global Rust needed):
 
 ```sh

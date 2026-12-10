@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Standalone release binaries: statically linked musl builds for Linux x86_64/aarch64, static CRT for
+  Windows x86_64/aarch64, and macOS binaries (system libraries only). The `standalone` CI job builds
+  them on manual runs (workflow artifacts) and on `v*` tags, where they are published in a GitHub
+  Release. The Nix package is unchanged.
 - Model profiles under `models/<family>/<variant>/profile.toml`, with built-in Qwen4-35B-A3B and Inkling 2
   Mini variants, inheritance via `extends`, capability provenance, model-specific guidance, quantization and
   descriptive LoRA adapter metadata. Select with `[target] profile`; add or override profiles with
