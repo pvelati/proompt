@@ -147,6 +147,74 @@ fn validate_default_limit_is_499() {
 }
 
 #[test]
+fn tier_flags_select_tier_and_enforce_its_budget() {
+    let h = home();
+    // Usage errors: unknown tier, bad size, mutually exclusive flags.
+    for args in [
+        &["generate", "--tier", "nope", "--input", "x"][..],
+        &["generate", "--params", "bogus", "--input", "x"][..],
+        &["generate", "--tier", "local-small", "--params", "7b", "--input", "x"][..],
+    ] {
+        assert_eq!(run(h.path(), args, &[], None).status.code(), Some(2), "{args:?}");
+    }
+
+    // A 600-character candidate fits local-high (799) and frontier (1199),
+    // but not local-small (349) or local-medium (499): the tier budget is the
+    // validated hard limit.
+    let long = "a".repeat(600);
+    for (tier, code) in [("local-small", 6), ("local-medium", 6), ("local-high", 0), ("frontier", 0)] {
+        let server = MockServer::start(vec![ok_candidate(&long), ok_candidate(&long), ok_candidate(&long)]);
+        let env = [("PROOMPT_BASE_URL", server.base_url.as_str())];
+        let o = run(h.path(), &["generate", "--tier", tier, "--input", "x", "--format", "json"], &env, None);
+        assert_eq!(o.status.code(), Some(code), "{tier}: {}", stderr(&o));
+        if code == 0 {
+            assert_eq!(json(&o)["artifacts"][0]["content"].as_str().unwrap().chars().count(), 600);
+        }
+    }
+}
+
+#[test]
+fn params_select_tier_end_to_end() {
+    let h = home();
+    // 7b -> local-small: its 349-character budget rejects a 600-character candidate.
+    let long = "a".repeat(600);
+    let server = MockServer::start(vec![ok_candidate(&long), ok_candidate(&long), ok_candidate(&long)]);
+    let env = [("PROOMPT_BASE_URL", server.base_url.as_str())];
+    let o = run(h.path(), &["generate", "--params", "7b", "--input", "x", "--format", "json"], &env, None);
+    assert_eq!(o.status.code(), Some(6), "{}", stderr(&o));
+    // 70b -> local-high: the same candidate fits within the 799-character budget.
+    let server = MockServer::start(vec![ok_candidate(&long)]);
+    let env = [("PROOMPT_BASE_URL", server.base_url.as_str())];
+    let o = run(h.path(), &["generate", "--params", "70b", "--input", "x", "--format", "json"], &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+}
+
+#[test]
+fn legacy_profile_warns_and_models_reports_tier() {
+    let h = home();
+    let cfg_path = h.path().join("config.toml");
+    std::fs::write(&cfg_path, "[target]\nprofile = \"qwen4-35b-a3b/base\"\n").unwrap();
+    let cfg = cfg_path.to_str().unwrap();
+    let server = MockServer::start(vec![ok_candidate("Summarise the synthetic report in 3 bullets.")]);
+    let env = [("PROOMPT_BASE_URL", server.base_url.as_str())];
+    let o = run(h.path(), &["generate", "--config", cfg, "--input", "summarise report"], &env, None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(stderr(&o).contains("deprecated"), "{}", stderr(&o));
+
+    let o = run(h.path(), &["models", "--config", cfg, "--format", "json"], &[], None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(json(&o)["target"]["tier"], "local-medium");
+
+    // Default tier without any configuration; --params and --tier override it.
+    let o = run(h.path(), &["models", "--format", "json"], &[], None);
+    assert_eq!(json(&o)["target"]["tier"], "local-medium");
+    let o = run(h.path(), &["models", "--params", "7b"], &[], None);
+    assert!(stdout(&o).contains("local-small"), "{}", stdout(&o));
+    let o = run(h.path(), &["models", "--tier", "frontier", "--format", "json"], &[], None);
+    assert_eq!(json(&o)["target"]["tier"], "frontier");
+}
+
+#[test]
 fn empty_stdin_is_an_input_error() {
     let h = home();
     let o = run(h.path(), &["generate", "--format", "json"], &[], None);

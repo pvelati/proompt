@@ -20,6 +20,7 @@ pub mod output;
 pub mod provider;
 pub mod search;
 pub mod suite;
+pub mod tier;
 pub mod tokens;
 pub mod validation;
 
