@@ -47,6 +47,10 @@ jobs:
     name: build + test (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
+    env:
+      # rust-cache also sets this, but be explicit: incremental artifacts are
+      # useless across CI runs and only bloat the cache.
+      CARGO_INCREMENTAL: "0"
     strategy:
       fail-fast: false
       matrix:
@@ -69,6 +73,15 @@ jobs:
           rustup toolchain install stable --profile minimal --component clippy --target ${{ matrix.target }}
           rustup default stable
           rustc --version --verbose
+      # Cache ~/.cargo + dependency artifacts (see docs/build-perf.md). Reason:
+      # without it every PR rebuilds ~130 dependencies from scratch. The key
+      # adds the target triple because each matrix leg compiles a different
+      # target; without it the legs would overwrite each other's cache entry.
+      # Revert: delete this step.
+      # Swatinem/rust-cache v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: ${{ matrix.target }}
       - name: Ensure clang is on PATH (ring on Windows ARM64)
         if: matrix.target == 'aarch64-pc-windows-msvc'
         run: |
@@ -289,7 +302,16 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component llvm-tools-preview
           rustup default stable
-          cargo install cargo-llvm-cov --version 0.9.4 --locked
+      # Prebuilt cargo-llvm-cov: `cargo install` recompiled it from source on
+      # every run (~1 min). Revert: put the cargo install step back.
+      # taiki-e/install-action v2.91.1
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
+        with:
+          tool: cargo-llvm-cov@0.9.4
+      # Same cache as build-test but a separate entry (different job, and the
+      # instrumented dependency artifacts have different fingerprints).
+      # Swatinem/rust-cache v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - name: cargo llvm-cov
         run: cargo llvm-cov --locked --summary-only --fail-under-lines 95
 
@@ -325,9 +347,10 @@ jobs:
           persist-credentials: false
       # cachix/install-nix-action v32.1.0
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+      # `nix build .#default` used to be a separate step here; it is the same
+      # derivation as checks.package, which `nix flake check` already built
+      # (the step was a ~1s store hit). Revert: add the step back.
       - name: nix flake check
         run: nix flake check -L
-      - name: nix build
-        run: nix build -L .#default --no-link
       - name: nix develop
         run: nix develop --command cargo --version
