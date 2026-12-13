@@ -105,12 +105,12 @@ live in one table in `src/tier.rs` and are tunable.
 
 ### Choosing a tier
 
-| Tier | Meaning | Parameter range | Prompt budget (chars) |
-|------|---------|-----------------|----------------------|
-| `local-small` | small local models | up to about 10B | 349 |
-| `local-medium` | mid-size local models (**default**) | about 10B to 40B | 499 |
-| `local-high` | large local models | above about 40B | 799 |
-| `frontier` | hosted frontier models | not size-based | 1199 |
+| Tier | Meaning | Parameter range | Prompt budget (chars) | Example models |
+|------|---------|-----------------|----------------------|----------------|
+| `local-small` | small local models | up to about 10B | 349 | Llama 3.1 8B, Qwen3 4B, Gemma 3 4B |
+| `local-medium` | mid-size local models (**default**) | about 10B to 40B | 499 | Qwen3 32B, Gemma 3 27B, Mistral Small 24B |
+| `local-high` | large local models | above about 40B | 799 | Llama 3.3 70B, Qwen3 235B-A22B, gpt-oss-120b |
+| `frontier` | hosted frontier models | not size-based | 1199 | Claude, GPT-5, Gemini 2.5 Pro |
 
 Pick a tier explicitly or by size:
 
