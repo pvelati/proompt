@@ -243,7 +243,7 @@ rustc). Optional extras:
 - `sccache` (already installed here): `cargo sccache` or
   `RUSTC_WRAPPER=sccache cargo build` for fast cold-after-clean rebuilds; it does
   not help incremental builds.
-- `cargo-nextest`: test suite is 192 tests in ~1 s of runtime; not worth the setup.
+- `cargo-nextest`: skipped in v1 (see v2 below: it is now used in CI, about 55% faster locally).
 
 ## Further optional improvements (ranked)
 
@@ -262,3 +262,68 @@ rustc). Optional extras:
    (the `toml` crate already parses both profile files and TOML config); removes
    serde-saphyr plus its `encoding_rs`/`encoding_rs_io`/`arraydeque` stack. Small
    code change, but a product decision, not just build tuning.
+## v2: Linux-only CI, tiers, nextest
+
+All numbers below were run on this machine or read from GitHub Actions run data.
+Local timings are noisy (other processes loaded the box), so each is an
+interleaved A/B median, not a single run.
+
+### Platform drop
+
+Windows and macOS legs were removed from the `build-test` and `nix` matrices
+(`ubuntu-24.04` and `ubuntu-24.04-arm` remain). This removes the cache-immune
+macOS Nix leg that was the CI critical path in v1 (3m12s to 4m00s).
+Cachix is not worth adding now: the slowest job is the Nix check at about
+2m30s, and a token is needed. Revisit if that job grows.
+
+### Local (same quiet window, v1 tree vs v2 tree)
+
+| Metric | v1 | v2 |
+|---|---|---|
+| cold `cargo build` | 9.4 s | 8.9 s |
+| incremental (touch `src/lib.rs`) | 0.82 s | 0.82 s |
+| `cargo check` cold | 8.1 s | 8.1 s |
+| `cargo test --no-run` | 8.1 s | 7.9 s |
+| full test run, `cargo test` vs `cargo nextest run` | 3.55 s | 1.4 to 1.7 s (about -55%) |
+
+The tier code costs no measurable build time. Only nextest is a real local win.
+
+### CI
+
+| Run | Wall clock (first job start to last job end) |
+|---|---|
+| v1 baseline, 4-OS matrix | 778 s |
+| v1 final, warm cache | 232 to 241 s |
+| v2 on `main` (PR merge, run 49169074398) | 150 s, longest job `nix flake check` ubuntu 149 s |
+| v2 on `main` (CI trigger change, run 49170355607) | 125 s, longest job nix ubuntu-arm 123 s |
+
+### Kept
+
+- `cargo-nextest` via `taiki-e/install-action` in `build-test`.
+- `paths-ignore` for Markdown on pushes to `main` (docs-only pushes skip CI).
+  PRs always run CI, because required status checks never report on a skipped
+  workflow and would block merging docs-only PRs.
+
+### Rejected or skipped
+
+- `nextest archive`: the matrix legs build different targets, so one archive cannot serve both.
+- Splitting the lint job: fmt 18 s, clippy 24 s, audit 2 s. Parallel jobs save about 14 s inside a job that is not the critical path.
+- `cargo machete`: install failed here. Dependencies were hand-checked in v1 and all are used.
+- `cargo-hakari`: not a workspace.
+- Crate split: not started, needs approval. Still the only lever for incremental rebuilds.
+
+### Linux release binary
+
+`[profile.release]` and the release jobs are unchanged. Byte equality with v0.1.0
+is impossible once tier code exists, so reproducibility was checked instead:
+
+| Build | SHA-256 | Size |
+|---|---|---|
+| v0.1.0 | `f096f0ca...` | 6,235,624 B |
+| v2, build 1 and rebuild | `674a8355a35d070f...` (identical) | 6,266,656 B |
+
+### Revert
+
+- nextest: restore `cargo test --locked --target ${{ matrix.target }}` in `ci.yml` and drop the install step.
+- `paths-ignore`: delete it from the `push` trigger.
+- Platforms: re-add the removed matrix rows (see the comment in `ci.yml`).
