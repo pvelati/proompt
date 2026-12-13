@@ -1,0 +1,10 @@
+# Build-time and supply-chain surfaces need owner review.
+/.github/       @pvelati
+/.cargo/        @pvelati
+/flake.nix      @pvelati
+/flake.lock     @pvelati
+/Cargo.toml     @pvelati
+/Cargo.lock     @pvelati
+/build.rs       @pvelati
+/models/        @pvelati
+/src/provider.rs @pvelati

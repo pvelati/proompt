@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::model::{ModelProfile, ProfileOverrides};
+use crate::tier::{self, Tier};
 
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:11434/v1";
 pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
@@ -193,6 +194,8 @@ pub struct JudgeConfig {
 pub struct Config {
     pub provider: ProviderConfig,
     pub target: ModelProfile,
+    /// Prompt-style tier (see [`crate::tier`]); drives budgets and guidance.
+    pub tier: Tier,
     pub controls: Controls,
     pub limits: Limits,
     /// Directory for the file-based run history; `None` disables history.
@@ -200,6 +203,9 @@ pub struct Config {
     pub judge: JudgeConfig,
     /// Configuration file that was loaded, if any.
     pub source: Option<PathBuf>,
+    /// Config-level warnings (e.g. deprecated options); surfaced to the user
+    /// and merged into run reports.
+    pub warnings: Vec<String>,
 }
 
 // ---- File representation -------------------------------------------------
@@ -272,6 +278,8 @@ struct FileLimits {
 #[derive(Debug, Clone, Default)]
 pub struct CliOverrides {
     pub generator_model: Option<String>,
+    pub tier: Option<Tier>,
+    pub params: Option<String>,
     pub reasoning: Option<Reasoning>,
     pub verbosity: Option<Verbosity>,
     pub depth: Option<Depth>,
@@ -325,21 +333,17 @@ impl EnvOverrides {
 /// XDG-compatible default configuration path:
 /// `$XDG_CONFIG_HOME/proompt/config.toml`, else `$HOME/.config/proompt/config.toml`.
 pub fn default_config_path(get: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    config_path_for_platform(get, cfg!(windows))
+    config_path(get)
 }
 
-/// `$XDG_CONFIG_HOME/proompt/config.toml`, then (Windows only) `%APPDATA%\proompt\config.toml`,
-/// then `$HOME/.config/proompt/config.toml`. Only absolute directories are accepted.
-fn config_path_for_platform(get: impl Fn(&str) -> Option<String>, windows: bool) -> Option<PathBuf> {
+/// `$XDG_CONFIG_HOME/proompt/config.toml`, then `$HOME/.config/proompt/config.toml`.
+/// Only absolute directories are accepted. (The Windows `%APPDATA%` fallback was
+/// removed with the paused Windows support; re-add it if Windows returns.)
+fn config_path(get: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let absolute = |k: &str| get(k).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute());
     let in_dir = |dir: PathBuf| dir.join("proompt").join("config.toml");
     if let Some(xdg) = absolute("XDG_CONFIG_HOME") {
         return Some(in_dir(xdg));
-    }
-    if windows {
-        if let Some(appdata) = absolute("APPDATA") {
-            return Some(in_dir(appdata));
-        }
     }
     absolute("HOME").map(|h| in_dir(h.join(".config")))
 }
@@ -472,6 +476,40 @@ fn resolve(file: FileConfig, source: Option<PathBuf>, env: &EnvOverrides, cli: &
         return Err(Error::Config("temperature must be between 0.0 and 2.0".into()));
     }
 
+    // Tier resolution (v2): CLI --tier > CLI --params > [target] tier >
+    // legacy [target] profile mapping (with deprecation warning) > default.
+    let mut warnings = Vec::new();
+    let tier = if let Some(t) = cli.tier {
+        Some(t)
+    } else if let Some(p) = cli.params.as_deref() {
+        Some(tier::tier_from_params(p)?)
+    } else if let Some(t) = file.target.tier {
+        Some(t)
+    } else if let Some(pid) = file.target.profile.as_deref() {
+        // Deprecated path: old configs select a model by profile name. Map the
+        // family to a tier instead of dropping the option silently.
+        let family = pid.split('/').next().unwrap_or(pid);
+        match tier::tier_for_family(family) {
+            Some(t) => {
+                warnings.push(format!(
+                    "target.profile '{pid}' is deprecated for prompt style; mapped to tier '{t}' from its \
+                     family; set target.tier (or --tier/--params) to choose explicitly"
+                ));
+                Some(t)
+            }
+            None => {
+                warnings.push(format!(
+                    "target.profile '{pid}' could not be mapped to a size tier; using default tier '{}'",
+                    Tier::DEFAULT
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let tier = tier.unwrap_or(Tier::DEFAULT);
+
     let target = ModelProfile::resolve(file.target, env.models_dir.as_deref())?;
     if target.provider_model.trim().is_empty() {
         return Err(Error::Config("target.provider_model must not be empty".into()));
@@ -489,10 +527,13 @@ fn resolve(file: FileConfig, source: Option<PathBuf>, env: &EnvOverrides, cli: &
 
     let dl = Limits::default();
     let fl = file.limits;
+    // Unset limits fall back to the tier's budget, not a flat default: the
+    // tier table is the single source of cross-tier size differences.
+    let tier_spec = tier.spec();
     let limits = Limits {
-        max_prompt_chars: cli.max_prompt_chars.or(fl.max_prompt_chars).unwrap_or(dl.max_prompt_chars),
+        max_prompt_chars: cli.max_prompt_chars.or(fl.max_prompt_chars).unwrap_or(tier_spec.max_prompt_chars),
         max_input_tokens: fl.max_input_tokens,
-        max_output_tokens: cli.max_output_tokens.or(fl.max_output_tokens).unwrap_or(dl.max_output_tokens),
+        max_output_tokens: cli.max_output_tokens.or(fl.max_output_tokens).unwrap_or(tier_spec.max_output_tokens),
         total_token_budget: cli.total_token_budget.or(fl.total_token_budget),
         max_iterations: cli.max_iterations.or(fl.max_iterations).unwrap_or(dl.max_iterations),
     };
@@ -536,11 +577,13 @@ fn resolve(file: FileConfig, source: Option<PathBuf>, env: &EnvOverrides, cli: &
             allow_remote: file.provider.allow_remote.unwrap_or(false),
         },
         target,
+        tier,
         controls,
         limits,
         history_dir,
         judge,
         source,
+        warnings,
     })
 }
 
@@ -787,32 +830,20 @@ mod tests {
 
     #[test]
     fn xdg_path_resolution() {
-        let root = if cfg!(windows) { "C:\\" } else { "/" };
-        let abs = |s: &str| PathBuf::from(root).join(s);
-        let vars = |xdg: &str, appdata: Option<PathBuf>| {
+        let abs = |s: &str| PathBuf::from("/").join(s);
+        let vars = |xdg: &str| {
             let (xdg, home) = (xdg.to_string(), abs("home"));
             move |k: &str| match k {
                 "XDG_CONFIG_HOME" => Some(xdg.clone()),
-                "APPDATA" => appdata.as_ref().map(|p| p.to_string_lossy().into_owned()),
                 "HOME" => Some(home.to_string_lossy().into_owned()),
                 _ => None,
             }
         };
         let xdg = abs("xdg");
-        assert_eq!(
-            config_path_for_platform(vars(&xdg.to_string_lossy(), None), false),
-            Some(xdg.join("proompt").join("config.toml"))
-        );
+        assert_eq!(config_path(vars(&xdg.to_string_lossy())), Some(xdg.join("proompt").join("config.toml")));
         // Relative XDG_CONFIG_HOME is ignored per the XDG spec.
         let home_cfg = Some(abs("home").join(".config").join("proompt").join("config.toml"));
-        assert_eq!(config_path_for_platform(vars("relative", None), false), home_cfg);
-        // APPDATA is consulted only on Windows, after XDG_CONFIG_HOME and before HOME.
-        let appdata = abs("appdata");
-        assert_eq!(config_path_for_platform(vars("", Some(appdata.clone())), false), home_cfg);
-        assert_eq!(
-            config_path_for_platform(vars("", Some(appdata.clone())), true),
-            Some(appdata.join("proompt").join("config.toml"))
-        );
+        assert_eq!(config_path(vars("relative")), home_cfg);
         assert_eq!(default_config_path(|_| None), None);
     }
 

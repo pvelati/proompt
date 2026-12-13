@@ -120,9 +120,10 @@ fn doc_system_prompt(cfg: &Config, doc: &DocSpec, all: &[DocSpec]) -> String {
     let markdown = !doc.name.to_ascii_lowercase().ends_with(".txt");
     let mut s = format!(
         "You are Proompt, a technical writer. You prepare the documents that an AI coding agent \
-         ({}) reads before it starts work. The document set is: {}, plus a short PROMPT.txt that points to them.\n\n\
+         ({}: {}) reads before it starts work. The document set is: {}, plus a short PROMPT.txt that points to them.\n\n\
          Write {}: {}.\n\nRules:\n",
-        cfg.target.display_name,
+        cfg.tier,
+        cfg.tier.spec().size_description,
         names.join(", "),
         doc.name,
         doc.purpose
@@ -247,7 +248,8 @@ fn dedup(mut items: Vec<String>) -> Vec<String> {
 
 /// Generate every document and then the prompt. Nothing is returned as an artifact unless all succeed.
 pub fn run(provider: &HttpProvider, cfg: &Config, req: &BundleRequest) -> Outcome {
-    let mut warnings = Vec::new();
+    // Config-level warnings (e.g. deprecated options) lead the run's warnings.
+    let mut warnings = cfg.warnings.clone();
     let max_output = effective_max_output(cfg, &mut warnings);
     let reasoning = reasoning_report(cfg.controls.reasoning, &cfg.target, &mut warnings);
     let mut requests: Vec<RequestRecord> = Vec::new();

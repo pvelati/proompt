@@ -63,6 +63,10 @@ impl<T> Capability<T> {
 pub struct ProfileOverrides {
     /// Profile id, `<family>/<variant>`; default: [`DEFAULT_TARGET_PROFILE`].
     pub profile: Option<String>,
+    /// Prompt-style tier (`local-small`, `local-medium`, `local-high`,
+    /// `frontier`). When unset, a legacy `profile` is mapped to a tier with a
+    /// deprecation warning; otherwise [`crate::tier::Tier::DEFAULT`] applies.
+    pub tier: Option<crate::tier::Tier>,
     pub provider_model: Option<String>,
     pub native_reasoning_control: Option<bool>,
     pub context_window: Option<u32>,

@@ -20,8 +20,7 @@ configuration file, and JSON on stdin for the request itself
 The configuration file is TOML, YAML, or JSON, chosen by extension (`.toml`,
 `.yaml`/`.yml`, `.json`; anything else is read as TOML). All three formats use the
 same sections and keys. The default location is `$XDG_CONFIG_HOME/proompt/config.toml`.
-If that is not set, Proompt uses `%APPDATA%\proompt\config.toml` on Windows and
-`~/.config/proompt/config.toml` elsewhere. Override the location with `--config PATH`
+If that is not set, Proompt uses `~/.config/proompt/config.toml`. Override the location with `--config PATH`
 or `PROOMPT_CONFIG`.
 
 Unknown keys are rejected, and the configuration is validated before any request
@@ -98,12 +97,13 @@ target.
 
 ## Target model profile
 
-The `[target]` table selects which [model profile](MODELS.md) instructions are
-optimized for and can override its capabilities:
+The `[target]` table selects the prompt-style **tier** and the [model profile](MODELS.md) whose
+capabilities instructions are optimized for, and can override the profile's capabilities:
 
 ```toml
 [target]
-profile = "qwen4-35b-a3b/gguf-q4-k-m"   # <family>/<variant>; default qwen4-35b-a3b/base
+tier = "local-medium"                   # prompt-style tier: local-small|local-medium|local-high|frontier
+profile = "qwen4-35b-a3b/gguf-q4-k-m"   # <family>/<variant> capabilities; default qwen4-35b-a3b/base
 provider_model = "qwen4-35b-a3b"        # optional; defaults to the profile value
 # Explicit values override the profile and are reported as "configured".
 # context_window = 32768
@@ -111,19 +111,24 @@ provider_model = "qwen4-35b-a3b"        # optional; defaults to the profile valu
 # adapter = "house-style-v3"
 ```
 
+`tier` drives prompt style and the default budgets; the CLI `--tier`/`--params` flags override it.
+`profile` is deprecated for prompt style (v2): an old profile-only config still works, its family is
+mapped to a tier and a deprecation warning is printed, while the profile keeps providing capabilities
+and can be overridden as above.
+
 Run `proompt models --list` to see every available profile and `proompt models`
-to inspect the selected one. The full profile catalog, the `profile.toml`
-format, inheritance, and `PROOMPT_MODELS_DIR` are documented in
+to inspect the selected one (including the effective tier). The full profile catalog, the
+`profile.toml` format, inheritance, and `PROOMPT_MODELS_DIR` are documented in
 [Model profiles](MODELS.md).
 
 ## Other sections
 
-- `[optimization]` — `reasoning`, `verbosity`, `depth`, `objective`, `strategy`
+- `[optimization]`, `reasoning`, `verbosity`, `depth`, `objective`, `strategy`
   (the same controls as the CLI flags; see [Usage](USAGE.md#controls-and-budgets)).
-- `[limits]` — `max_prompt_chars`, `max_input_tokens`, `max_output_tokens`,
+- `[limits]`, `max_prompt_chars`, `max_input_tokens`, `max_output_tokens`,
   `total_token_budget`, `max_iterations`.
-- `[history]` — `dir` to enable the file-based run history.
-- `[judge]` — opt-in [Jev judge](JUDGE.md) endpoint and `allow_remote`.
+- `[history]`, `dir` to enable the file-based run history.
+- `[judge]`, opt-in [Jev judge](JUDGE.md) endpoint and `allow_remote`.
 
 Inspect the effective configuration (API keys are never shown) with
 `proompt config show`, or print the file path Proompt would use with

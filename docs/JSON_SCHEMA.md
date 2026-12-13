@@ -301,6 +301,8 @@ run `batch` (even behind global flags) and cannot set `--format`. The parent's `
   "schema_version": "1", "proompt_version": "0.1.0", "command": "models", "status": "ok",
   "endpoint": "http://127.0.0.1:11434",
   "target": {
+    "tier": "local-medium",
+    "tier_params": "about 10B to 40B parameters",
     "profile": {
       "id": "qwen4-35b-a3b/base", "family": "qwen4-35b-a3b", "variant": "base",
       "display_name": "Qwen4-35B-A3B (base)", "provider_model": "qwen4-35b-a3b",

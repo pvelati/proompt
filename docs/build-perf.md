@@ -78,10 +78,10 @@ was ±30%, so only interleaved medians were trusted).
 
 | Change | Cold | Incremental | Verdict |
 |---|---|---|---|
-| baseline | 9.8 s (med) | 0.92 s (med) | — |
-| mold linker (`-fuse-ld=mold`) | 10.5 s | 0.94 s | **reverted** — no gain; link step is too small to matter |
-| Cranelift (`-Ccodegen-backend=cranelift`, stable since 1.95 here) | 12.2 s | 1.01 s | **reverted** — no gain; frontend (parsing/typecheck), not codegen, dominates |
-| `[profile.dev.package."*"] opt-level = 1` | 27.8 s | 1.72 s | **reverted** — 2× slower cold build (LLVM passes over ~130 deps); would help runtime, not build time |
+| baseline | 9.8 s (med) | 0.92 s (med) |, |
+| mold linker (`-fuse-ld=mold`) | 10.5 s | 0.94 s | **reverted**, no gain; link step is too small to matter |
+| Cranelift (`-Ccodegen-backend=cranelift`, stable since 1.95 here) | 12.2 s | 1.01 s | **reverted**, no gain; frontend (parsing/typecheck), not codegen, dominates |
+| `[profile.dev.package."*"] opt-level = 1` | 27.8 s | 1.72 s | **reverted**, 2× slower cold build (LLVM passes over ~130 deps); would help runtime, not build time |
 | `[profile.dev] debug = 0` | −7…−12% | −8…−13% | measured, but see below |
 | `[profile.dev] debug = "line-tables-only"` | −5% | −5% (N=6: 12.0→11.5 s, 0.922→0.878 s) | **kept** |
 
@@ -102,15 +102,15 @@ extra below.
 The baseline incremental build is already 0.92 s. From an incremental
 `cargo build --timings` run: two units rebuild (proompt lib 0.47 s, proompt bin
 0.45 s; all ~150 dependency units are cached at 0.00 s). Per unit the split is
-~0.29 s frontend (re-parse + typecheck of the crate — unaffected by any profile
+~0.29 s frontend (re-parse + typecheck of the crate, unaffected by any profile
 setting) and ~0.16 s codegen (what the debug level actually reduces), plus cargo
 startup/fingerprinting (~0.1 s). So the profile settings attack at most the ~0.16 s
-codegen slice — consistent with the measured ~5%. Touching a leaf module
+codegen slice, consistent with the measured ~5%. Touching a leaf module
 (`src/tokens.rs`, `src/model.rs`) instead of `src/lib.rs` only gets ~1.0–1.1 s, so
 the floor is the two-crate rebuild itself, not the touched file.
 
 Reaching 30% needs the frontend cost down, which means splitting the lib into
-separate crates (edit one module → recompile one crate) — a large change, not done
+separate crates (edit one module → recompile one crate), a large change, not done
 without approval. Meanwhile the inner loop can use `cargo check` (0.48 s, ~48%
 faster than a dev build) or `cargo clippy` for the same feedback.
 
@@ -120,34 +120,34 @@ All edits are in the existing workflows (`ci.yml`) plus `flake.nix`; nothing was
 duplicated. Actions are SHA-pinned like the rest of the file.
 
 1. **`Swatinem/rust-cache` v2.9.3** in `build-test` (with `key: ${{ matrix.target }}`
-   — each leg compiles a different triple, and the automatic key does not include
+  , each leg compiles a different triple, and the automatic key does not include
    the triple, so legs would otherwise overwrite each other's cache entry) and in
    `coverage` (separate entry: instrumented deps have different fingerprints).
    rust-cache also sets `CARGO_INCREMENTAL=0` itself; it is set explicitly in
    `build-test` too.
 2. **`taiki-e/install-action` v2.91.1** for `cargo-llvm-cov@0.9.4` in `coverage`
    (was `cargo install`, which recompiled it from source every run).
-3. **`flake.nix`: `doCheck = false`** on the package — the Nix sandbox no longer
+3. **`flake.nix`: `doCheck = false`** on the package, the Nix sandbox no longer
    builds the test binaries a second time in the release profile (~2m45s/run);
    tests run 5× in `build-test` on stable rustc. `nix build .#default` still
    produces the same binary (verified locally).
-4. **`flake.nix`: dropped the `clippy` check** — it duplicated the `lint` job
+4. **`flake.nix`: dropped the `clippy` check**, it duplicated the `lint` job
    exactly (same nixpkgs clippy via `nix develop`, same
    `--all-targets -- -D warnings`) and recompiled all deps a second time.
-5. **Dropped the separate `nix build .#default` step** in the nix job — same
+5. **Dropped the separate `nix build .#default` step** in the nix job, same
    derivation as `checks.package`, which `nix flake check` already built (the step
    was a ~1 s store hit).
 6. **Not done, deliberately**: mold in CI (no measurable local gain), path filters
    (CI is small and fast now; a skipped-CI docs PR is worth less than a green
    check), sccache on top of rust-cache (rust-cache already restores compiled
-   deps; sccache would only help after lockfile bumps — listed as an extra).
+   deps; sccache would only help after lockfile bumps, listed as an extra).
    `concurrency` + `cancel-in-progress`, SHA-pinned actions and minimal permissions
    were already in place. Release jobs (`standalone`, `release`, `oci`) untouched.
 
 ### CI measurements
 
 Run [#49146295424](https://github.com/pvelati/proompt/actions/runs/49146295424)
-(PR #1, first run — cold cache, populates it):
+(PR #1, first run, cold cache, populates it):
 
 | Job | Baseline (#48588708590) | This PR (cold) |
 |---|---|---|
@@ -161,7 +161,7 @@ Run [#49146295424](https://github.com/pvelati/proompt/actions/runs/49146295424)
 
 The cold run is *slower* on windows than baseline because it also pays the cache
 save (upload of ~target/), and attempt 1 waited ~5 min for a macOS runner. Its
-wall-clock was 13m18s — dominated by that queue wait.
+wall-clock was 13m18s, dominated by that queue wait.
 
 Warm-cache rerun of the same commit (attempt 2, all green):
 
@@ -180,7 +180,7 @@ Warm-cache rerun of the same commit (attempt 2, all green):
 | **Run wall-clock** (first start → last end) | **12m58s** | 13m18s | **4m01s** |
 
 A third warm run on a docs-only commit (#49148347904, all green) confirms:
-wall-clock **3m52s**, longest job `nix flake check (macos-15)` **3m43s** — i.e.
+wall-clock **3m52s**, longest job `nix flake check (macos-15)` **3m43s**, i.e.
 −40.0% vs the baseline's 6m12s longest job. The three warm/ cold nix-macos samples
 (3m12s, 4m00s, 3m43s) show the macOS Nix leg is the only real variance left.
 
@@ -188,14 +188,14 @@ wall-clock **3m52s**, longest job `nix flake check (macos-15)` **3m43s** — i.e
   ~10 min macOS runner queue wait, so this overstates the workflow win; attempt 1
   got unlucky with a ~5 min queue.
 - Longest-job basis (the cache-immune floor): 6m12s → 4m00s = **−35%**, and the
-  remaining critical path is `nix flake check (macos-15)` — the one job rust-cache
+  remaining critical path is `nix flake check (macos-15)`, the one job rust-cache
   cannot help (fresh Nix store per run). It varies 3m12s–4m00s between attempts on
   identical input (runner capacity/perf). The two Linux nix legs dropped 6m12s→1m54s
   and 4m11s→1m22s.
 - So the 40% target is met on wall-clock (−69…−70% across two warm runs) and is
   met right at the boundary on the longest-job basis (−35% and −40% on the two
   warm runs), the difference being macOS Nix-leg runner variance. The remaining
-  critical path is `nix flake check (macos-15)` — the one job rust-cache
+  critical path is `nix flake check (macos-15)`, the one job rust-cache
   cannot help (fresh Nix store per run). The two Linux nix legs dropped 6m12s→1m54s
   and 4m11s→1m22s. Options that would remove the macOS floor entirely, in order of
   preference: a Cachix binary cache (needs `CACHIX_AUTH_TOKEN`, none set), or
@@ -209,17 +209,17 @@ wall-clock **3m52s**, longest job `nix flake check (macos-15)` **3m43s** — i.e
 |---|---|---|---|
 | Local incremental rebuild | 0.92 s | 0.88 s | ~−5% (target −30% missed, explained above) |
 | Local cold build | 8.8 s (quiet) / 9.8 s (med, loaded) | ~−5% | small |
-| Local cold `cargo check` | 8.7 s | unchanged (check skips codegen) | — |
-| Local incremental `cargo check` | 0.48 s | unchanged | — |
+| Local cold `cargo check` | 8.7 s | unchanged (check skips codegen) |, |
+| Local incremental `cargo check` | 0.48 s | unchanged |, |
 | CI warm-cache PR wall-clock | 12m58s (incl. ~10m macOS queue) | 3m52s–4m01s | −69…−70% (longest-job basis: 6m12s→3m43s–4m00s, −35…−40%; floor = macOS Nix leg) |
 | CI nix job (ubuntu) | 6m12s | 1m49s (cold) | −71% |
 | CI coverage job | 1m46s | 52s (cold) | −51% |
-| Release build + binary | 41.9 s, 6,235,624 B | unchanged (profile + jobs untouched) | — |
-| fmt / clippy / tests | pass | pass (local + CI) | — |
+| Release build + binary | 41.9 s, 6,235,624 B | unchanged (profile + jobs untouched) |, |
+| fmt / clippy / tests | pass | pass (local + CI) |, |
 
 ## How to revert each change
 
-Note: the final diff has **no `.cargo/config.toml`** — the only candidate for it
+Note: the final diff has **no `.cargo/config.toml`**, the only candidate for it
 (mold) measured no gain and was reverted. If mold is ever adopted, the file would
 be created then.
 
@@ -239,7 +239,7 @@ be created then.
 No new tools are required for the kept changes (`line-tables-only` is plain
 rustc). Optional extras:
 
-- `mold` (already installed here): not wired in — measured no gain.
+- `mold` (already installed here): not wired in, measured no gain.
 - `sccache` (already installed here): `cargo sccache` or
   `RUSTC_WRAPPER=sccache cargo build` for fast cold-after-clean rebuilds; it does
   not help incremental builds.
@@ -247,18 +247,18 @@ rustc). Optional extras:
 
 ## Further optional improvements (ranked)
 
-1. **Split the lib into per-module crates** — the only way to make incremental
+1. **Split the lib into per-module crates**, the only way to make incremental
    rebuilds meaningfully faster (frontend is the floor); large change, needs buy-in.
-2. **Inner-loop habits** — `cargo check` (0.48 s) / `cargo clippy` for edit-test
+2. **Inner-loop habits**, `cargo check` (0.48 s) / `cargo clippy` for edit-test
    loops instead of `cargo build`; free, documentation-level.
-3. **sccache locally or in CI after lockfile bumps** — small, measured ~10% on
+3. **sccache locally or in CI after lockfile bumps**, small, measured ~10% on
    cold-after-clean locally; zero risk, some moving parts.
-4. **Cachix binary cache for the Nix jobs** — would cut the nix job to ~30 s on
+4. **Cachix binary cache for the Nix jobs**, would cut the nix job to ~30 s on
    warm runs; needs a `CACHIX_AUTH_TOKEN` secret (none set yet).
 5. **Nightly-only** (not used, since nightly is out of scope): `-Zthreads=N`
    (parallel frontend), Cranelift as default dev backend (measured: no gain here
    anyway), `-Zlocation-stack-depth`/`-Zmacro-backtrace` for faster diagnostics.
-6. **Drop YAML support / `serde-saphyr`** — user config would keep TOML+JSON only
+6. **Drop YAML support / `serde-saphyr`**, user config would keep TOML+JSON only
    (the `toml` crate already parses both profile files and TOML config); removes
    serde-saphyr plus its `encoding_rs`/`encoding_rs_io`/`arraydeque` stack. Small
    code change, but a product decision, not just build tuning.

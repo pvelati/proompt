@@ -30,8 +30,8 @@ in the [roadmap](ROADMAP.md).
 - **TLS uses rustls with the `ring` provider.** That rustls version marks `ring`
   as deprecated, and the `ring` provider has no post-quantum key exchange. For
   the default loopback HTTP endpoint this has no effect.
-- **On Windows, written files keep the default ACLs.** The `0600` mode applies
-  only on Unix.
+- **File modes apply on Unix only.** Written files get `0600` (directories
+  `0700`) on Unix; other platforms keep their default ACLs.
 - **The Jev judge has not been tested against the live TypeSafe API.** The
   request and response shapes follow the public documentation and are tested with
   a mock. Its rubric and the 0.7 default threshold are starting points, not

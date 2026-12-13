@@ -19,9 +19,9 @@ for continuous integration see [CI integration](CI.md).
 | `compare` | ask the judge which of two instructions is better, in both orders |
 | `calibrate` | measure how well judge scores agree with your own good/bad labels |
 | `batch` | run many commands from JSON Lines, one JSON result per line |
-| `models` | show the selected [target model profile](MODELS.md); `--list`, `--check` |
+| `models` | show the selected tier and [target model profile](MODELS.md); `--list`, `--check` |
 | `history` | list/show runs recorded in the file-based history |
-| `config` | `show`, `path`, `init` — inspect or create configuration |
+| `config` | `show`, `path`, `init`, inspect or create configuration |
 
 ## Instruction types
 
@@ -64,6 +64,19 @@ stdin (see [Agent integration](#agent-integration)).
 
 ## Controls and budgets
 
+### Size tiers
+
+Prompt style and the default budgets follow the target's parameter-size tier,
+never the model name: `local-small` (up to about 10B), `local-medium` (about
+10B–40B, the default), `local-high` (above about 40B), and `frontier` (hosted,
+not size-based). Select with `--tier <name>`, `--params <size>` (e.g. `7b`), or
+`[target] tier` in the config file. Old `[target] profile` names still work:
+they map to a tier with a deprecation warning. The tier table (budgets,
+structure strictness, explicitness, verbosity) is one tunable table in
+`src/tier.rs`; the README has the "Choosing a tier" table.
+
+### Controls
+
 Optimization controls: `--reasoning off|low|medium|high|auto`, `--verbosity`,
 `--depth`, `--objective`, and `--strategy single|refine|reflect`. Presets bundle
 sensible defaults:
@@ -78,7 +91,8 @@ proompt generate --input "..." --preset light|medium|heavy
 ```
 
 The primary prompt has a hard character limit (499 Unicode scalar values by
-default, `--max-prompt-chars`). Proompt validates every result: if a candidate is
+default for the default `local-medium` tier; each tier has its own budget, and
+`--max-prompt-chars` overrides it). Proompt validates every result: if a candidate is
 invalid it requests a correction when the iteration and token budgets allow,
 otherwise it fails with exit code 6 and never returns an invalid instruction as
 if it succeeded.
@@ -167,7 +181,7 @@ A `bench` entry stores suite metadata (name, hash, case count) in `request.json`
 and the full benchmark report in `report.json`; it has no artifacts. Dry runs are
 not recorded, and a failed gate is still a completed run. Ids look like
 `20260101T120000Z-0000` (UTC). Context file *contents* are not stored, only their
-names, but the input text is — treat the history directory as sensitive if your
+names, but the input text is, treat the history directory as sensitive if your
 inputs are. Files are created with mode `0600` and directories with `0700` on
 Unix. A history write failure is reported as a warning and does not change the
 exit code.

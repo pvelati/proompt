@@ -4,7 +4,12 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    # Docs-only pushes skip CI (no code changed; the Nix package source hash
+    # would otherwise force a full rebuild for a Markdown edit). A v* tag that
+    # points at a docs-only commit also skips, re-run it with workflow_dispatch.
+    paths-ignore: ["**.md", "LICENSE"]
   pull_request:
+    paths-ignore: ["**.md", "LICENSE"]
   # Manual runs additionally build the standalone single-binary artifacts
   # (Linux: statically linked musl, Windows: static CRT, macOS: system
   # libraries only) and upload them as short-lived workflow artifacts
@@ -57,9 +62,9 @@ jobs:
         include:
           - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, exe: proompt }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, exe: proompt }
-          - { os: macos-15, target: aarch64-apple-darwin, exe: proompt }
-          - { os: windows-2025, target: x86_64-pc-windows-msvc, exe: proompt.exe }
-          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, exe: proompt.exe }
+          # v2: Windows and macOS legs are paused (Linux-only CI for now). The
+          # code stays portable; re-add legs here when they return. Revert:
+          # re-add the macos-15 / windows-2025 / windows-11-arm rows.
     defaults:
       run:
         shell: bash
@@ -82,21 +87,21 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: ${{ matrix.target }}
-      - name: Ensure clang is on PATH (ring on Windows ARM64)
-        if: matrix.target == 'aarch64-pc-windows-msvc'
-        run: |
-          if ! command -v clang >/dev/null 2>&1; then
-            printf '%s\n' 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
-          fi
       - name: clippy (target-specific code paths)
         run: cargo clippy --all-targets --locked --target ${{ matrix.target }} -- -D warnings
+      # cargo-nextest runs the test binaries in parallel: ~1.5s vs ~3.5s for
+      # `cargo test` locally (measured, 3 alternating pairs). `nextest archive`
+      # was considered and skipped: the matrix legs use different targets, so
+      # one archive cannot serve both. Revert: run `cargo test` instead.
+      # taiki-e/install-action v2.91.1
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
+        with:
+          tool: cargo-nextest
       - name: cargo test (unit + integration, mocked provider)
-        run: cargo test --locked --target ${{ matrix.target }}
+        run: cargo nextest run --locked --target ${{ matrix.target }}
       - name: cargo build --release
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: smoke test
-        env:
-          MSYS_NO_PATHCONV: "1" # keep "/goal" from being rewritten into a path by Git Bash
         run: |
           bin=target/${{ matrix.target }}/release/${{ matrix.exe }}
           "$bin" --version
@@ -112,8 +117,8 @@ jobs:
           if-no-files-found: error
 
   # Release artifacts are single standalone binaries with no external runtime
-  # dependencies: Linux links statically against musl, Windows uses the static
-  # CRT, and the macOS binary needs nothing beyond the macOS system libraries.
+  # dependencies: Linux links statically against musl. (Windows/macOS legs are
+  # paused in v2; the standalone job has been Linux-only since v0.1.0.)
   standalone:
     name: standalone binary (${{ matrix.name }})
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
@@ -125,10 +130,9 @@ jobs:
         include:
           - { name: linux-x86_64, os: ubuntu-24.04, target: x86_64-unknown-linux-musl, exe: proompt, musl: true, rustflags: "-C link-arg=-static" }
           - { name: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, exe: proompt, musl: true, rustflags: "-C link-arg=-static" }
-          # v0.1.0 is Linux-only for now: windows + macOS are skipped because the
-          # macOS-arm64 hosted runners are capacity-constrained (that job was
-          # cancelled on 5 straight attempts). Both Linux musl targets stay because
-          # the multi-arch container image needs x86_64 + aarch64. Revisit for v0.2.0.
+          # Both Linux musl targets stay because the multi-arch container image
+          # needs x86_64 + aarch64; windows + macOS are paused for v2 (the
+          # macOS-arm64 hosted runners were also capacity-constrained).
     defaults:
       run:
         shell: bash
@@ -154,19 +158,11 @@ jobs:
           t=$(echo '${{ matrix.target }}' | tr 'a-z-' 'A-Z_')
           echo "CARGO_TARGET_${t}_LINKER=musl-gcc" >> "$GITHUB_ENV"
           echo "CC_${t}=musl-gcc" >> "$GITHUB_ENV"
-      - name: Ensure clang is on PATH (ring on Windows ARM64)
-        if: matrix.target == 'aarch64-pc-windows-msvc'
-        run: |
-          if ! command -v clang >/dev/null 2>&1; then
-            printf '%s\n' 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
-          fi
       - name: cargo build --release (standalone)
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Verify standalone linking and smoke test
-        env:
-          MSYS_NO_PATHCONV: "1" # keep "/goal" from being rewritten into a path by Git Bash
         run: |
           bin=target/${{ matrix.target }}/release/${{ matrix.exe }}
           if [ '${{ matrix.musl }}' = 'true' ]; then
@@ -339,7 +335,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        # v2: the macOS Nix leg is paused with the rest of macOS. It was the
+        # cache-immune CI critical path (see docs/build-perf.md); dropping it
+        # is the main CI win of this change. Revert: add macos-15 back.
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

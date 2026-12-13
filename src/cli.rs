@@ -25,6 +25,7 @@ use proompt::output::{self, FileValidation, Format, Report};
 use proompt::provider::{display_url, HttpProvider};
 use proompt::search::{self, SearchOptions, DEFAULT_ROUNDS, MAX_ROUNDS};
 use proompt::suite;
+use proompt::tier::Tier;
 use proompt::tokens::{estimate_tokens, TokenCount};
 use proompt::validation::{validate_prompt, InstructionType, ValidationReport};
 
@@ -38,6 +39,12 @@ Input:
 History (opt-in, file-based):
   --history DIR, PROOMPT_HISTORY_DIR, or [history] dir in the config file
   stores every generate/optimize/bundle run under DIR; see `proompt history --help`
+
+Prompt style tier (pick one; default local-medium):
+  --tier TIER       local-small, local-medium, local-high, or frontier
+  --params SIZE     parameter size that selects a tier, e.g. 7b or 700m
+  [target] tier in the config file sets it too; old [target] profile names are
+  mapped to a tier with a warning
 
 Judge (opt-in, Jev by TypeSafe):
   `evaluate` and --judge send the instruction to the [judge] endpoint; a remote
@@ -57,6 +64,12 @@ pub struct Cli {
     /// Generator model name used for requests
     #[arg(long, global = true, value_name = "NAME")]
     pub model: Option<String>,
+    /// Prompt-style tier: local-small, local-medium, local-high, frontier
+    #[arg(long, global = true, value_name = "TIER", conflicts_with = "params")]
+    pub tier: Option<Tier>,
+    /// Parameter size that selects the tier, e.g. 7b or 700m
+    #[arg(long, global = true, value_name = "SIZE", value_parser = validate_params, conflicts_with = "tier")]
+    pub params: Option<String>,
     /// Output format: text, markdown, json
     #[arg(long, global = true, value_name = "FORMAT", default_value = "text")]
     pub format: Format,
@@ -436,6 +449,12 @@ fn to_usize(v: Option<u64>) -> Option<usize> {
     v.map(|n| usize::try_from(n).unwrap_or(usize::MAX))
 }
 
+/// Validate `--params` at parse time so a bad size is a usage error (exit 2)
+/// like every other enum-ish flag, not a configuration error.
+fn validate_params(s: &str) -> std::result::Result<String, String> {
+    proompt::tier::tier_from_params(s).map(|_| s.to_string()).map_err(|e| e.to_string())
+}
+
 fn print_stdout(text: &str) -> Result<()> {
     let mut out = std::io::stdout().lock();
     out.write_all(text.as_bytes())
@@ -491,6 +510,8 @@ fn read_input(inline: Option<&str>, format: InputFormat) -> Result<(String, Vec<
 fn run_config(cli: &Cli, r: &RunArgs) -> Result<Config> {
     let mut overrides = CliOverrides {
         generator_model: cli.model.clone(),
+        tier: cli.tier,
+        params: cli.params.clone(),
         reasoning: r.reasoning,
         verbosity: r.verbosity,
         depth: r.depth,
@@ -532,6 +553,8 @@ fn bench_cmd(cli: &Cli, a: &BenchArgs, diag: &Diag) -> Result<u8> {
     };
     let mut overrides = CliOverrides {
         generator_model: cli.model.clone(),
+        tier: cli.tier,
+        params: cli.params.clone(),
         strategy: a.strategy,
         max_output_tokens: a.max_output_tokens,
         total_token_budget: a.total_token_budget,
@@ -892,12 +915,21 @@ struct Assessment {
 
 /// `validate` (no gate) or `evaluate` (judge with gate).
 fn validate(cli: &Cli, a: &ValidateArgs, gate: Option<EvalGate>) -> Result<u8> {
-    let cfg = load_config(cli, CliOverrides { max_prompt_chars: to_usize(a.max_prompt_chars), ..Default::default() })?;
+    let cfg = load_config(
+        cli,
+        CliOverrides {
+            max_prompt_chars: to_usize(a.max_prompt_chars),
+            tier: cli.tier,
+            params: cli.params.clone(),
+            ..Default::default()
+        },
+    )?;
     let max = cfg.limits.max_prompt_chars;
     let judge = if gate.is_some() { Some(Judge::new(&cfg.judge)?) } else { None };
     let mut report = Report::new(if gate.is_some() { "evaluate" } else { "validate" });
     report.instruction_type = Some(a.kind);
     report.target_model = Some(cfg.target.id.clone());
+    report.warnings.extend(cfg.warnings.iter().cloned());
 
     let assess = |text: &str, file: Option<&str>| -> Result<Assessment> {
         let validation = validate_prompt(text, a.kind, max);
@@ -1305,7 +1337,18 @@ fn models(cli: &Cli, a: &ModelsArgs, diag: &Diag) -> Result<u8> {
         }
         return Ok(0);
     }
-    let cfg = load_config(cli, CliOverrides { generator_model: cli.model.clone(), ..Default::default() })?;
+    let cfg = load_config(
+        cli,
+        CliOverrides {
+            generator_model: cli.model.clone(),
+            tier: cli.tier,
+            params: cli.params.clone(),
+            ..Default::default()
+        },
+    )?;
+    for w in &cfg.warnings {
+        diag.warn(w);
+    }
     let mut listed: Option<Vec<String>> = None;
     if a.check {
         let provider = HttpProvider::new(&cfg.provider)?;
@@ -1323,6 +1366,8 @@ fn models(cli: &Cli, a: &ModelsArgs, diag: &Diag) -> Result<u8> {
         "status": "ok",
         "endpoint": display_url(&cfg.provider.base_url),
         "target": {
+            "tier": cfg.tier.as_str(),
+            "tier_params": cfg.tier.spec().size_description,
             "profile": cfg.target,
             "availability": availability(&cfg.target.provider_model),
         },
@@ -1361,9 +1406,11 @@ fn models_text(cfg: &Config, v: &serde_json::Value) -> String {
         None => "not checked (use --check)",
     };
     let mut text = format!(
-        "{} ({}) [target profile]\n  family/variant:           {}/{}\n  provider model:           {}\n  availability:             {}\n  native reasoning control: {}\n  context window:           {}\n  max output tokens:        {}\n  structured output:        {}\n  quantization:             {}\n  adapter:                  {}\n",
+        "{} ({}) [target profile]\n  prompt tier:              {} ({})\n  family/variant:           {}/{}\n  provider model:           {}\n  availability:             {}\n  native reasoning control: {}\n  context window:           {}\n  max output tokens:        {}\n  structured output:        {}\n  quantization:             {}\n  adapter:                  {}\n",
         t.id,
         t.display_name,
+        cfg.tier,
+        cfg.tier.spec().size_description,
         t.family,
         t.variant,
         t.provider_model,

@@ -242,14 +242,19 @@ pub fn reasoning_guidance(r: Reasoning) -> Option<&'static str> {
 }
 
 /// Build the system message sent to the generator model.
+///
+/// Style and budgets come from the resolved tier (see [`crate::tier`]), never
+/// from the model profile: the profile still carries capabilities, but prompt
+/// style is tier-driven.
 pub fn build_system_prompt(cfg: &Config, req: &OptimizeRequest) -> String {
-    let target = &cfg.target;
+    let tier = cfg.tier;
+    let spec = tier.spec();
     let c = &cfg.controls;
     let max = cfg.limits.max_prompt_chars;
     let mut s = String::new();
     s.push_str(&format!(
-        "You are Proompt, an instruction engineer. Write an instruction for the target model {} ({}).\n\n",
-        target.display_name, target.id
+        "You are Proompt, an instruction engineer. Write an instruction for a {tier} target model ({}).\n\n",
+        spec.size_description
     ));
     s.push_str("Rules:\n");
     match req.mode {
@@ -268,8 +273,11 @@ pub fn build_system_prompt(cfg: &Config, req: &OptimizeRequest) -> String {
     if let Some(v) = req.variant {
         s.push_str(&format!("- Style: {v}\n"));
     }
-    s.push_str("\nTarget-model guidance:\n");
-    for g in &target.guidance {
+    s.push_str(&format!("\nTier guidance ({tier}):\n"));
+    s.push_str(&format!("- Structure: {}\n", spec.structure));
+    s.push_str(&format!("- Explicitness: {}\n", spec.explicitness));
+    s.push_str(&format!("- Verbosity tilt: {}\n", spec.verbosity));
+    for g in spec.guidance {
         s.push_str(&format!("- {g}\n"));
     }
     s.push_str("\nControls:\n");
@@ -304,9 +312,11 @@ pub fn build_system_prompt(cfg: &Config, req: &OptimizeRequest) -> String {
     if req.context.is_empty() {
         s.push_str("- context_document: null.\n");
     } else {
-        s.push_str(
-            "- context_document: a concise Markdown CONTEXT.md with only the supplied context relevant to the task.\n",
-        );
+        s.push_str(&format!(
+            "- context_document: a concise Markdown CONTEXT.md with only the supplied context relevant to \
+             the task; keep it to at most {} snippets of about {} characters each ({tier} budget).\n",
+            spec.max_context_snippets, spec.max_context_chars
+        ));
     }
     s
 }
@@ -632,7 +642,8 @@ enum Step {
 
 /// Run the engine. Never sends more than `limits.max_iterations` requests.
 pub fn run(provider: &HttpProvider, cfg: &Config, req: &OptimizeRequest) -> Outcome {
-    let mut warnings = Vec::new();
+    // Config-level warnings (e.g. deprecated options) lead the run's warnings.
+    let mut warnings = cfg.warnings.clone();
     let max_output = effective_max_output(cfg, &mut warnings);
     let reasoning = reasoning_report(cfg.controls.reasoning, &cfg.target, &mut warnings);
     let max_chars = cfg.limits.max_prompt_chars;
@@ -828,13 +839,85 @@ mod tests {
     fn system_prompt_reflects_controls() {
         let c = cfg("[optimization]\nreasoning = \"off\"\nverbosity = \"minimal\"\ndepth = \"deep\"\nobjective = \"tokens\"\n[limits]\nmax_prompt_chars = 321");
         let s = build_system_prompt(&c, &req(InstructionType::Natural));
-        assert!(s.contains("Qwen4-35B-A3B"));
+        // v2: prompt style comes from the tier, never from the model name.
+        assert!(s.contains("local-medium target model"));
+        assert!(!s.contains("Qwen4"), "the model name must not drive the prompt: {s}");
         assert!(s.contains(verbosity_guidance(Verbosity::Minimal)));
         assert!(s.contains(depth_guidance(Depth::Deep)));
         assert!(s.contains(objective_guidance(Objective::Tokens)));
         assert!(s.contains("without step-by-step reasoning"));
         assert!(s.contains("at most 321 characters"));
         assert!(s.contains("context_document: null"));
+    }
+
+    #[test]
+    fn tier_selects_style_and_budgets() {
+        // Each tier changes the guidance and the budget it advertises.
+        for tier in crate::tier::Tier::VALUES.iter().map(|v| v.parse::<crate::tier::Tier>().unwrap()) {
+            let c = cfg(&format!("[target]\ntier = \"{tier}\""));
+            assert_eq!(c.tier, tier);
+            let s = build_system_prompt(&c, &req(InstructionType::Natural));
+            let spec = tier.spec();
+            assert!(s.contains(&format!("Tier guidance ({tier}):")), "{tier} header");
+            for g in spec.guidance {
+                assert!(s.contains(g), "{tier} guidance line missing");
+            }
+            assert!(s.contains(&format!("at most {} characters", spec.max_prompt_chars)), "{tier} budget");
+            // The hard limit actually validated is the tier's budget.
+            assert_eq!(c.limits.max_prompt_chars, spec.max_prompt_chars);
+            assert_eq!(c.limits.max_output_tokens, spec.max_output_tokens);
+        }
+        // Tiers differ from each other.
+        let small = build_system_prompt(&cfg("[target]\ntier = \"local-small\""), &req(InstructionType::Natural));
+        let frontier = build_system_prompt(&cfg("[target]\ntier = \"frontier\""), &req(InstructionType::Natural));
+        assert_ne!(small, frontier);
+    }
+
+    #[test]
+    fn legacy_profile_maps_to_tier_with_a_warning() {
+        let c = cfg("[target]\nprofile = \"qwen4-35b-a3b/base\"");
+        assert_eq!(c.tier, crate::tier::Tier::LocalMedium);
+        assert!(
+            c.warnings.iter().any(|w| w.contains("deprecated") && w.contains("qwen4-35b-a3b/base")),
+            "{:?}",
+            c.warnings
+        );
+        // A profile whose family carries no size falls back to the default tier
+        // with a warning (the profile must still exist for capabilities).
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(dir.path().join("mystery-model/base")).unwrap();
+        std::fs::write(
+            dir.path().join("mystery-model/base/profile.toml"),
+            "schema_version = 1\nid = \"mystery-model/base\"\n",
+        )
+        .unwrap();
+        let env = EnvOverrides { models_dir: Some(dir.path().to_path_buf()), ..Default::default() };
+        let c = resolve_str("[target]\nprofile = \"mystery-model/base\"", &env, &CliOverrides::default()).unwrap();
+        assert_eq!(c.tier, crate::tier::Tier::DEFAULT);
+        assert!(c.warnings.iter().any(|w| w.contains("could not be mapped")), "{:?}", c.warnings);
+        // An explicit tier wins over the legacy profile and silences the warning.
+        let c = cfg("[target]\nprofile = \"qwen4-35b-a3b/base\"\ntier = \"frontier\"");
+        assert_eq!(c.tier, crate::tier::Tier::Frontier);
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+    }
+
+    /// One snapshot per tier: the full system prompt for a plain generate
+    /// request. Refresh with `PROOMPT_REFRESH_SNAPSHOTS=1 cargo test`.
+    #[test]
+    fn system_prompt_snapshots_per_tier() {
+        std::fs::create_dir_all("tests/snapshots").unwrap();
+        for tier in crate::tier::Tier::VALUES.iter().map(|v| v.parse::<crate::tier::Tier>().unwrap()) {
+            let c = cfg(&format!("[target]\ntier = \"{tier}\""));
+            let s = build_system_prompt(&c, &req(InstructionType::Natural));
+            let path = format!("tests/snapshots/system-prompt-{tier}.txt");
+            if std::env::var("PROOMPT_REFRESH_SNAPSHOTS").is_ok() {
+                std::fs::write(&path, s).unwrap();
+                continue;
+            }
+            let expected = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("missing snapshot {path}: {e}; refresh with PROOMPT_REFRESH_SNAPSHOTS=1"));
+            assert_eq!(s, expected, "snapshot mismatch for {tier}; refresh with PROOMPT_REFRESH_SNAPSHOTS=1");
+        }
     }
 
     #[test]
