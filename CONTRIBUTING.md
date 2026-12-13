@@ -12,6 +12,18 @@ Use the pinned Nix toolchain. You do not need a global Rust installation.
 nix develop        # or: nix-shell
 ```
 
+## Inner loop
+
+CI is a confirmation; for edit–test loops use the fast paths (all verified on
+Linux x86_64; times in docs/build-perf.md):
+
+```sh
+cargo check --all-targets    # fastest compile feedback (~0.5s incremental)
+cargo nextest run            # parallel test run (~1.5s vs ~3.5s for cargo test)
+bacon clippy                 # re-run clippy on every save (TUI; cargo install bacon)
+cargo watch -x "nextest run" # re-run tests on every save (cargo install cargo-watch)
+```
+
 ## Before you open a pull request
 
 Run all of these and make sure they pass:
