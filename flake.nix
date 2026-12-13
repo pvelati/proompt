@@ -33,6 +33,11 @@
           version = "0.1.0";
           inherit src;
           cargoLock.lockFile = ./Cargo.lock;
+          # The test suite runs in the CI build+test job on five targets with
+          # stable rustc; building the test binaries a second time in the
+          # release profile inside the Nix sandbox cost ~2m45s per run
+          # (docs/build-perf.md). Revert: delete this line.
+          doCheck = false;
           meta = {
             description = "Prompt generator and optimizer CLI for local Qwen4-35B-A3B";
             mainProgram = "proompt";
@@ -53,17 +58,11 @@
         in
         {
           package = pkg;
-          clippy = pkg.overrideAttrs (old: {
-            pname = "proompt-clippy";
-            nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.clippy ];
-            buildPhase = ''
-              runHook preBuild
-              cargo clippy --all-targets --offline -- -D warnings
-              runHook postBuild
-            '';
-            doCheck = false;
-            installPhase = "touch $out";
-          });
+          # The clippy check that used to live here duplicated the CI lint job
+          # (same nixpkgs clippy via `nix develop`, same --all-targets -D
+          # warnings) and recompiled every dependency a second time
+          # (docs/build-perf.md). Revert: re-add a `clippy = pkg.overrideAttrs
+          # … cargo clippy --all-targets --offline -- -D warnings …` check.
           fmt = pkgs.runCommand "proompt-fmt" { nativeBuildInputs = [ pkgs.cargo pkgs.rustfmt ]; } ''
             cd ${src}
             cargo fmt --all -- --check
