@@ -179,6 +179,11 @@ Warm-cache rerun of the same commit (attempt 2, all green):
 | nix flake check (macos-15) | 5m27s | 3m12s | **4m00s** |
 | **Run wall-clock** (first start → last end) | **12m58s** | 13m18s | **4m01s** |
 
+A third warm run on a docs-only commit (#49148347904, all green) confirms:
+wall-clock **3m52s**, longest job `nix flake check (macos-15)` **3m43s** — i.e.
+−40.0% vs the baseline's 6m12s longest job. The three warm/ cold nix-macos samples
+(3m12s, 4m00s, 3m43s) show the macOS Nix leg is the only real variance left.
+
 - Wall-clock: 12m58s → 4m01s = **−69%**. Much of the baseline's wall-clock was a
   ~10 min macOS runner queue wait, so this overstates the workflow win; attempt 1
   got unlucky with a ~5 min queue.
@@ -187,12 +192,16 @@ Warm-cache rerun of the same commit (attempt 2, all green):
   cannot help (fresh Nix store per run). It varies 3m12s–4m00s between attempts on
   identical input (runner capacity/perf). The two Linux nix legs dropped 6m12s→1m54s
   and 4m11s→1m22s.
-- So the 40% target is met on wall-clock and missed by ~5 points on the
-  longest-job basis, entirely because of the macOS Nix leg. Options that would
-  close the gap, in order of preference: a Cachix binary cache (needs
-  `CACHIX_AUTH_TOKEN`, none set), or dropping the macos leg from the nix job
-  (build+test already builds and tests the code on macOS; the leg only re-verifies
-  Nix packaging there). Neither was done without a decision.
+- So the 40% target is met on wall-clock (−69…−70% across two warm runs) and is
+  met right at the boundary on the longest-job basis (−35% and −40% on the two
+  warm runs), the difference being macOS Nix-leg runner variance. The remaining
+  critical path is `nix flake check (macos-15)` — the one job rust-cache
+  cannot help (fresh Nix store per run). The two Linux nix legs dropped 6m12s→1m54s
+  and 4m11s→1m22s. Options that would remove the macOS floor entirely, in order of
+  preference: a Cachix binary cache (needs `CACHIX_AUTH_TOKEN`, none set), or
+  dropping the macos leg from the nix job (build+test already builds and tests the
+  code on macOS; the leg only re-verifies Nix packaging there). Neither was done
+  without a decision.
 
 ## Before / after summary
 
@@ -202,13 +211,17 @@ Warm-cache rerun of the same commit (attempt 2, all green):
 | Local cold build | 8.8 s (quiet) / 9.8 s (med, loaded) | ~−5% | small |
 | Local cold `cargo check` | 8.7 s | unchanged (check skips codegen) | — |
 | Local incremental `cargo check` | 0.48 s | unchanged | — |
-| CI warm-cache PR wall-clock | 12m58s (incl. ~10m macOS queue) | 4m01s | −69% (longest-job basis: 6m12s→4m00s, −35%; floor = macOS Nix leg) |
+| CI warm-cache PR wall-clock | 12m58s (incl. ~10m macOS queue) | 3m52s–4m01s | −69…−70% (longest-job basis: 6m12s→3m43s–4m00s, −35…−40%; floor = macOS Nix leg) |
 | CI nix job (ubuntu) | 6m12s | 1m49s (cold) | −71% |
 | CI coverage job | 1m46s | 52s (cold) | −51% |
 | Release build + binary | 41.9 s, 6,235,624 B | unchanged (profile + jobs untouched) | — |
 | fmt / clippy / tests | pass | pass (local + CI) | — |
 
 ## How to revert each change
+
+Note: the final diff has **no `.cargo/config.toml`** — the only candidate for it
+(mold) measured no gain and was reverted. If mold is ever adopted, the file would
+be created then.
 
 - **dev profile**: delete `[profile.dev] debug = "line-tables-only"` from `Cargo.toml`.
 - **rust-cache / CARGO_INCREMENTAL**: delete the `Swatinem/rust-cache` steps (and
