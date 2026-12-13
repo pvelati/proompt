@@ -42,7 +42,8 @@ These hold for every command. Tests protect them; do not weaken them.
 | module          | responsibility |
 |-----------------|----------------|
 | `config`        | Loads TOML, YAML or JSON config, the environment, and CLI overrides (precedence CLI > env > file > defaults). Holds `Preset` and the control enums. |
-| `model`         | Built-in and external `models/<family>/<variant>/profile.toml` profiles with inheritance, capability provenance (`unknown`, `configured`, `verified`), model-specific guidance, quantization and adapter metadata. |
+| `model`         | Built-in and external `models/<family>/<variant>/profile.toml` profiles with inheritance, capability provenance (`unknown`, `configured`, `verified`), quantization and adapter metadata. Capabilities only since v2: prompt style lives in `tier`. |
+| `tier`          | Parameter-size tiers (`local-small`/`local-medium`/`local-high`/`frontier`): the single `TIER_TABLE` of prompt-style and budget differences, `--params` size mapping, and the legacy profile-to-tier mapping. |
 | `provider`      | Blocking OpenAI-compatible client with the endpoint policy, `seed`, the reported model, and the optional verbatim request/response cache. |
 | `tokens`        | Reported versus estimated token accounting (one token per three bytes). |
 | `validation`    | Character limit, `/goal` rules and NUL checks. Pure functions. |

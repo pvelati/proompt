@@ -9,6 +9,27 @@ the released version then gets a dated section in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Size tiers: prompt style and default budgets now follow the parameter-size tier (`local-small`,
+  `local-medium`, `local-high`, `frontier`) instead of the model profile. Select with `--tier`,
+  `--params <size>` (e.g. `7b`), or `[target] tier`; `proompt models` shows the effective tier. All
+  tier differences live in one tunable table (`src/tier.rs`); one sample system prompt per tier is
+  snapshotted under `tests/snapshots/` (refresh: `PROOMPT_REFRESH_SNAPSHOTS=1 cargo test`).
+
+### Changed
+
+- Windows and macOS are paused for v2: the CI build+test and Nix matrices are Linux-only (the code
+  stays portable), and the release/standalone jobs were already Linux-only. The Windows `%APPDATA%`
+  config fallback is removed; re-add it if Windows returns.
+- Profile `guidance` no longer feeds the generator prompt (tier guidance does); it remains profile
+  metadata shown by `proompt models`.
+
+### Deprecated
+
+- `[target] profile` for prompt style: a profile-only config maps its family to a tier and prints a
+  deprecation warning instead of failing. The profile still provides capabilities.
+
 ## [0.1.0] - 2026-12-10
 
 ### Added

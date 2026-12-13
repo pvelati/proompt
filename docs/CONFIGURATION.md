@@ -97,12 +97,13 @@ target.
 
 ## Target model profile
 
-The `[target]` table selects which [model profile](MODELS.md) instructions are
-optimized for and can override its capabilities:
+The `[target]` table selects the prompt-style **tier** and the [model profile](MODELS.md) whose
+capabilities instructions are optimized for, and can override the profile's capabilities:
 
 ```toml
 [target]
-profile = "qwen4-35b-a3b/gguf-q4-k-m"   # <family>/<variant>; default qwen4-35b-a3b/base
+tier = "local-medium"                   # prompt-style tier: local-small|local-medium|local-high|frontier
+profile = "qwen4-35b-a3b/gguf-q4-k-m"   # <family>/<variant> capabilities; default qwen4-35b-a3b/base
 provider_model = "qwen4-35b-a3b"        # optional; defaults to the profile value
 # Explicit values override the profile and are reported as "configured".
 # context_window = 32768
@@ -110,9 +111,14 @@ provider_model = "qwen4-35b-a3b"        # optional; defaults to the profile valu
 # adapter = "house-style-v3"
 ```
 
+`tier` drives prompt style and the default budgets; the CLI `--tier`/`--params` flags override it.
+`profile` is deprecated for prompt style (v2): an old profile-only config still works — its family is
+mapped to a tier and a deprecation warning is printed — while the profile keeps providing capabilities
+and can be overridden as above.
+
 Run `proompt models --list` to see every available profile and `proompt models`
-to inspect the selected one. The full profile catalog, the `profile.toml`
-format, inheritance, and `PROOMPT_MODELS_DIR` are documented in
+to inspect the selected one (including the effective tier). The full profile catalog, the
+`profile.toml` format, inheritance, and `PROOMPT_MODELS_DIR` are documented in
 [Model profiles](MODELS.md).
 
 ## Other sections

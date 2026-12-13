@@ -1,13 +1,17 @@
 # Model profiles catalog
 
 Proompt generates and optimizes instructions for a **target model profile**. A profile describes one
-model *and* one serving variant: capabilities, quantization, adapter metadata, and the instruction
-guidance that is appended to the generator prompt. Profiles live at
+model *and* one serving variant: capabilities, quantization, and adapter metadata. Profiles live at
 `models/<family>/<variant>/profile.toml` in this repository and are compiled into the binary. Selecting
 a profile and overriding its capabilities is described in [Configuration](CONFIGURATION.md); this page
 is the catalog of everything that ships, with the `profile.toml` format, inheritance, and
 `PROOMPT_MODELS_DIR` covered in [Adding a profile](#adding-a-profile-for-another-model-variant-or-lora),
 plus practical notes on how model differences affect prompt engineering.
+
+Prompt *style* no longer comes from the profile: since v2 it follows the parameter-size tier
+(`local-small`/`local-medium`/`local-high`/`frontier`, see the README's "Choosing a tier"). A profile's
+`guidance` entries remain profile metadata, shown by `proompt models`, but they are not appended to the
+generator prompt anymore.
 
 Run `proompt models --list` to see every available profile (built-in plus any external ones), and
 `proompt models` to inspect the selected profile with the provenance of each capability value.
@@ -94,12 +98,15 @@ times per token. Native multimodality (text and images), tool use, and structure
 Yes, but at different levels. The anatomy of a good instruction (clear task, explicit requirements,
 stated output format) stays model-agnostic; what changes is emphasis, strictness, and budgeting.
 
-1. **Model family is the first-order difference.** Each family has its own `guidance` in the profile:
-   Qwen4 is verbose, so its guidance forces length limits and compact structure; Inkling 2 Mini is
-   weak with many simultaneous constraints and prone to reasoning loops, so its guidance enforces
-   short focused steps, few constraints, explicit stop conditions, and grounding for facts. When you
-   switch family, the optimizer's system prompt changes materially — that is the point of per-family
-   guidance.
+1. **Parameter-size tier is the first-order difference.** Prompt style (structure strictness,
+   explicitness, verbosity, budgets) follows the tier, not the model name: small models get short,
+   explicit, rigidly structured instructions; frontier models get richer context and looser structure
+   (a hypothesis, not a proven law — the table in `src/tier.rs` is tunable). The built-in families
+   map to tiers by size: Qwen4-35B-A3B (35B) is `local-medium`; Inkling 2 Mini (a "mini" model) is
+   `local-small`. Their per-family character still shapes the tier guidance: Qwen4 is verbose, so the
+   medium-tier guidance forces length limits and compact structure; looped, constraint-weak models
+   like Inkling 2 Mini match the small-tier guidance (short focused steps, few constraints, explicit
+   stop conditions, grounding for facts).
 2. **Serving/runtime variant changes hard limits, not wording.** The same weights served by
    llama.cpp, vLLM, or Ollama can expose different effective context, max output, reasoning support,
    and structured-output support. Those limits drive budgeting (how much room is left for context
@@ -108,7 +115,7 @@ stated output format) stays model-agnostic; what changes is emphasis, strictness
 3. **Quantization changes reliability, not prompt syntax.** Lower quants (Q4 and below) weaken
    instruction-following and factual accuracy: prefer more explicit and concrete wording, fewer
    simultaneous constraints, tighter format caps, a verification step, and smaller tasks. Near-lossless
-   quants (Q8_0, BF16, FP8) need no prompt changes beyond the family guidance.
+   quants (Q8_0, BF16, FP8) need no prompt changes beyond the tier guidance.
 4. **LoRA and fine-tunes shift style, format, and knowledge.** A fine-tune changes the distribution
    the prompt must hit: match the adapter's expected format and trigger phrases, and re-verify
    factual recall if the fine-tune was narrow. Record this with the `adapter` field (descriptive
