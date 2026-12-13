@@ -20,8 +20,7 @@ configuration file, and JSON on stdin for the request itself
 The configuration file is TOML, YAML, or JSON, chosen by extension (`.toml`,
 `.yaml`/`.yml`, `.json`; anything else is read as TOML). All three formats use the
 same sections and keys. The default location is `$XDG_CONFIG_HOME/proompt/config.toml`.
-If that is not set, Proompt uses `%APPDATA%\proompt\config.toml` on Windows and
-`~/.config/proompt/config.toml` elsewhere. Override the location with `--config PATH`
+If that is not set, Proompt uses `~/.config/proompt/config.toml`. Override the location with `--config PATH`
 or `PROOMPT_CONFIG`.
 
 Unknown keys are rejected, and the configuration is validated before any request
