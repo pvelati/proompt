@@ -112,8 +112,8 @@ provider_model = "qwen4-35b-a3b"        # optional; defaults to the profile valu
 ```
 
 `tier` drives prompt style and the default budgets; the CLI `--tier`/`--params` flags override it.
-`profile` is deprecated for prompt style (v2): an old profile-only config still works — its family is
-mapped to a tier and a deprecation warning is printed — while the profile keeps providing capabilities
+`profile` is deprecated for prompt style (v2): an old profile-only config still works, its family is
+mapped to a tier and a deprecation warning is printed, while the profile keeps providing capabilities
 and can be overridden as above.
 
 Run `proompt models --list` to see every available profile and `proompt models`
@@ -123,12 +123,12 @@ to inspect the selected one (including the effective tier). The full profile cat
 
 ## Other sections
 
-- `[optimization]` — `reasoning`, `verbosity`, `depth`, `objective`, `strategy`
+- `[optimization]`, `reasoning`, `verbosity`, `depth`, `objective`, `strategy`
   (the same controls as the CLI flags; see [Usage](USAGE.md#controls-and-budgets)).
-- `[limits]` — `max_prompt_chars`, `max_input_tokens`, `max_output_tokens`,
+- `[limits]`, `max_prompt_chars`, `max_input_tokens`, `max_output_tokens`,
   `total_token_budget`, `max_iterations`.
-- `[history]` — `dir` to enable the file-based run history.
-- `[judge]` — opt-in [Jev judge](JUDGE.md) endpoint and `allow_remote`.
+- `[history]`, `dir` to enable the file-based run history.
+- `[judge]`, opt-in [Jev judge](JUDGE.md) endpoint and `allow_remote`.
 
 Inspect the effective configuration (API keys are never shown) with
 `proompt config show`, or print the file path Proompt would use with

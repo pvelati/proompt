@@ -20,8 +20,8 @@ Run `proompt models --list` to see every available profile (built-in plus any ex
 
 | Family | Variant profiles | Context window | Max output tokens | Native reasoning control | Structured output |
 |--------|-----------------|----------------|-------------------|--------------------------|-------------------|
-| `qwen4-35b-a3b` — Qwen4-35B-A3B | base, bf16, fp8, gguf-q4-k-m, gguf-q6-k, gguf-q8-0, nvfp4, ud-q4-k-xl, ud-iq4-xs | 1,048,576 | 131,072 | yes | yes |
-| `inkling-2-mini` — Inkling 2 Mini | base, native-mixed, bf16, gguf-q4-k-m, gguf-q6-k, gguf-q8-0, nvfp4, ud-q4-k-xl, ud-iq4-xs | 1,048,576 | 65,536 | yes | yes |
+| `qwen4-35b-a3b`, Qwen4-35B-A3B | base, bf16, fp8, gguf-q4-k-m, gguf-q6-k, gguf-q8-0, nvfp4, ud-q4-k-xl, ud-iq4-xs | 1,048,576 | 131,072 | yes | yes |
+| `inkling-2-mini`, Inkling 2 Mini | base, native-mixed, bf16, gguf-q4-k-m, gguf-q6-k, gguf-q8-0, nvfp4, ud-q4-k-xl, ud-iq4-xs | 1,048,576 | 65,536 | yes | yes |
 
 Default profile: `qwen4-35b-a3b/base`. Select another with `[target] profile = "..."` in the
 configuration file. All capability values come from public model documentation and are reported as
@@ -46,7 +46,7 @@ sequences. Native multimodality (text and images).
 
 | Variant | Quantization | Notes |
 |---------|--------------|-------|
-| `base` | — | nominal model-card capabilities |
+| `base` |, | nominal model-card capabilities |
 | `bf16` | BF16 | full-precision reference weights (~113.6 GB) |
 | `fp8` | FP8 | ~60.2 GB; common serving default |
 | `gguf-q4-k-m` | GGUF Q4_K_M | 4-bit; expect lower quality than BF16/FP8 on nuanced instructions |
@@ -80,7 +80,7 @@ times per token. Native multimodality (text and images), tool use, and structure
 
 | Variant | Quantization | Notes |
 |---------|--------------|-------|
-| `base` | — | nominal model-card capabilities |
+| `base` |, | nominal model-card capabilities |
 | `native-mixed` | NVFP4 (20 layers) + MXFP8 (last 4 layers) | native mixed-precision checkpoint (~20 GB) |
 | `bf16` | BF16 | reference weights |
 | `gguf-q4-k-m` | GGUF Q4_K_M | 4-bit GGUF |
@@ -101,7 +101,7 @@ stated output format) stays model-agnostic; what changes is emphasis, strictness
 1. **Parameter-size tier is the first-order difference.** Prompt style (structure strictness,
    explicitness, verbosity, budgets) follows the tier, not the model name: small models get short,
    explicit, rigidly structured instructions; frontier models get richer context and looser structure
-   (a hypothesis, not a proven law — the table in `src/tier.rs` is tunable). The built-in families
+   (a hypothesis, not a proven law, the table in `src/tier.rs` is tunable). The built-in families
    map to tiers by size: Qwen4-35B-A3B (35B) is `local-medium`; Inkling 2 Mini (a "mini" model) is
    `local-small`. Their per-family character still shapes the tier guidance: Qwen4 is verbose, so the
    medium-tier guidance forces length limits and compact structure; looped, constraint-weak models
@@ -119,7 +119,7 @@ stated output format) stays model-agnostic; what changes is emphasis, strictness
 4. **LoRA and fine-tunes shift style, format, and knowledge.** A fine-tune changes the distribution
    the prompt must hit: match the adapter's expected format and trigger phrases, and re-verify
    factual recall if the fine-tune was narrow. Record this with the `adapter` field (descriptive
-   metadata only — Proompt never loads or applies adapters) and per-adapter `guidance`/`notes`.
+   metadata only, Proompt never loads or applies adapters) and per-adapter `guidance`/`notes`.
 
 In practice: pick the family profile, adjust for your serving limits, and tighten wording if you are
 running a low quant or a narrow fine-tune.

@@ -2,12 +2,12 @@
 //!
 //! Proompt v1 styled prompts per model profile; v2 styles them per **tier** so
 //! the behaviour generalises to any model. All tier differences live in the
-//! single [`TIER_TABLE`] below — no `if tier == …` branches anywhere else.
+//! single [`TIER_TABLE`] below, no `if tier == …` branches anywhere else.
 //!
 //! The rule of thumb baked into the table (from the v2 goal) is a hypothesis,
 //! not a proven law: small models get shorter, more explicit, more rigidly
 //! structured instructions; frontier models get richer context and looser
-//! structure. The numbers are tunable — measure real outputs before trusting
+//! structure. The numbers are tunable, measure real outputs before trusting
 //! them (see docs/build-perf.md).
 
 use std::fmt;
@@ -235,7 +235,7 @@ pub fn tier_for_billions(billions: f64) -> Tier {
 /// A `<n>b` segment in the family id wins (`qwen4-35b-a3b` -> 35B ->
 /// local-medium). Failing that, a family named `…-mini` is treated as
 /// `local-small` (assumption; `inkling-2-mini` has no size in its id).
-/// `None` means "could not map" — the caller falls back to the default tier
+/// `None` means "could not map", the caller falls back to the default tier
 /// with a warning rather than dropping the option silently.
 pub fn tier_for_family(family: &str) -> Option<Tier> {
     for token in family.split(['-', '/', '.']) {

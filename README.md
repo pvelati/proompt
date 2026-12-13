@@ -18,12 +18,12 @@ configure.
 
 ## What it does
 
-- `generate` — turn a natural-language request into an instruction.
-- `optimize` — improve an existing instruction while keeping its intent.
-- `bundle` — generate a complete agent hand-off (`GOAL.md`, `ARCHITECTURE.md`, `PROMPT.txt`, and extras).
-- `validate` / `evaluate` — an offline instruction check, plus an optional quality gate with the Jev judge.
-- `bench` — benchmark the optimizer on synthetic tasks with baselines and CI gates (instructions are never run).
-- `models` / `config` — inspect the target tier and model profile, and the effective configuration.
+- `generate`, turn a natural-language request into an instruction.
+- `optimize`, improve an existing instruction while keeping its intent.
+- `bundle`, generate a complete agent hand-off (`GOAL.md`, `ARCHITECTURE.md`, `PROMPT.txt`, and extras).
+- `validate` / `evaluate`, an offline instruction check, plus an optional quality gate with the Jev judge.
+- `bench`, benchmark the optimizer on synthetic tasks with baselines and CI gates (instructions are never run).
+- `models` / `config`, inspect the target tier and model profile, and the effective configuration.
 
 Five instruction types, reasoning/verbosity/depth/objective/strategy controls, token budgets, reproducible
 runs (`--dry-run`, `--seed`, `--cache`), opt-in file-based history, and stable JSON output. The full
@@ -50,7 +50,7 @@ proompt models --check
 
 ## Installation
 
-Standalone binaries — a single file with no runtime dependencies (Linux: statically linked against
+Standalone binaries, a single file with no runtime dependencies (Linux: statically linked against
 musl). Windows and macOS builds are paused for v2 (see Supported platforms):
 
 | Platform        | Artifact                             |
@@ -61,7 +61,7 @@ musl). Windows and macOS builds are paused for v2 (see Supported platforms):
 They are attached to the GitHub Release for each `v*` tag; the `standalone` CI job also builds them on
 manual workflow runs (kept as 30-day artifacts).
 
-Container image (OCI) — `v*` tags also publish `ghcr.io/pvelati/proompt` for `linux/amd64` and
+Container image (OCI), `v*` tags also publish `ghcr.io/pvelati/proompt` for `linux/amd64` and
 `linux/arm64`. The image is `FROM scratch` and packages the same verified static Linux binary, so it has
 no shell, libc, or other runtime dependencies:
 
@@ -100,7 +100,7 @@ build, and a smoke test natively; a separate job fails if line coverage drops be
 ## Size tiers
 
 Prompt style depends on the target's parameter-size **tier**, never on the model name. All tier
-differences — token budgets, snippet sizes, structure strictness, instruction explicitness, verbosity —
+differences, token budgets, snippet sizes, structure strictness, instruction explicitness, verbosity -
 live in one table in `src/tier.rs` and are tunable.
 
 ### Choosing a tier
@@ -124,8 +124,8 @@ matching the default target profile (`qwen4-35b-a3b/base`, 35B). Old configs tha
 `[target] profile` still work: the profile family is mapped to a tier and a deprecation warning is
 printed. `proompt models` shows the effective tier.
 
-The rule of thumb behind the table — small models get shorter, more explicit, more rigidly structured
-instructions; frontier models get richer context and looser structure — is a hypothesis, not a proven
+The rule of thumb behind the table, small models get shorter, more explicit, more rigidly structured
+instructions; frontier models get richer context and looser structure, is a hypothesis, not a proven
 law. The budgets are tunable starting points; one sample system prompt per tier is snapshotted in
 `tests/snapshots/`.
 
@@ -133,9 +133,9 @@ law. The budgets are tunable starting points; one sample system prompt per tier 
 
 Profiles carry **capabilities**, not prompt style: provider model name, context window, output limits,
 structured-output support, quantization, and LoRA metadata (`adapter`; Proompt never loads or applies
-adapters). Built-in profiles exist for two families — Qwen4-35B-A3B (verbose; 1,048,576-token context,
+adapters). Built-in profiles exist for two families, Qwen4-35B-A3B (verbose; 1,048,576-token context,
 131,072-token max output) and Inkling 2 Mini (looped transformer; 1,048,576-token context, 65,536-token
-max output) — each with common quantization and serving variants. Add or override profiles under
+max output), each with common quantization and serving variants. Add or override profiles under
 `PROOMPT_MODELS_DIR`.
 
 The full catalog, the `profile.toml` format, and how variants, quants, and LoRAs are handled are in

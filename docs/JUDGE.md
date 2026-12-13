@@ -39,7 +39,7 @@ sent to the judge unless you run `evaluate`, `compare`, `calibrate`, or pass
 - `compare` asks the judge which of two instructions is better, in both orders to
   expose position bias; `calibrate` measures how well judge scores agree with
   your own good/bad labels. See
-  [Benchmarks — related commands](BENCHMARK.md#related-commands).
+  [Benchmarks, related commands](BENCHMARK.md#related-commands).
 
   ```sh
   proompt compare --type system old/SYSTEM.md new/SYSTEM.md --fail-on-regression

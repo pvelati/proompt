@@ -21,7 +21,7 @@ for continuous integration see [CI integration](CI.md).
 | `batch` | run many commands from JSON Lines, one JSON result per line |
 | `models` | show the selected tier and [target model profile](MODELS.md); `--list`, `--check` |
 | `history` | list/show runs recorded in the file-based history |
-| `config` | `show`, `path`, `init` — inspect or create configuration |
+| `config` | `show`, `path`, `init`, inspect or create configuration |
 
 ## Instruction types
 
@@ -181,7 +181,7 @@ A `bench` entry stores suite metadata (name, hash, case count) in `request.json`
 and the full benchmark report in `report.json`; it has no artifacts. Dry runs are
 not recorded, and a failed gate is still a completed run. Ids look like
 `20260101T120000Z-0000` (UTC). Context file *contents* are not stored, only their
-names, but the input text is — treat the history directory as sensitive if your
+names, but the input text is, treat the history directory as sensitive if your
 inputs are. Files are created with mode `0600` and directories with `0700` on
 Unix. A history write failure is reported as a warning and does not change the
 exit code.

@@ -6,7 +6,7 @@ on:
     tags: ["v*"]
     # Docs-only pushes skip CI (no code changed; the Nix package source hash
     # would otherwise force a full rebuild for a Markdown edit). A v* tag that
-    # points at a docs-only commit also skips — re-run it with workflow_dispatch.
+    # points at a docs-only commit also skips, re-run it with workflow_dispatch.
     paths-ignore: ["**.md", "LICENSE"]
   pull_request:
     paths-ignore: ["**.md", "LICENSE"]
