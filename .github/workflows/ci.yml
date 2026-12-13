@@ -8,8 +8,8 @@ on:
     # would otherwise force a full rebuild for a Markdown edit). A v* tag that
     # points at a docs-only commit also skips, re-run it with workflow_dispatch.
     paths-ignore: ["**.md", "LICENSE"]
+  # PRs always run CI so the required checks report on docs-only changes.
   pull_request:
-    paths-ignore: ["**.md", "LICENSE"]
   # Manual runs additionally build the standalone single-binary artifacts
   # (Linux: statically linked musl, Windows: static CRT, macOS: system
   # libraries only) and upload them as short-lived workflow artifacts
