@@ -1,0 +1,539 @@
+{
+  "schema_version": "1",
+  "proompt_version": "0.1.0",
+  "command": "bench",
+  "status": "passed",
+  "suite": {
+    "name": "benchmarks/default.jsonl",
+    "hash": "fnv1a64:d19c6b0417c3774c",
+    "cases": 11
+  },
+  "generator_model": "qwen4-uncensored",
+  "target_model": "qwen4-35b-a3b/base",
+  "reported_models": [
+    "qwen4-uncensored"
+  ],
+  "controls": {
+    "reasoning": "auto",
+    "verbosity": "concise",
+    "depth": "standard",
+    "objective": "balanced",
+    "strategy": "single"
+  },
+  "judge": false,
+  "summary": {
+    "cases": 11,
+    "runs": 11,
+    "passed": 10,
+    "pass_rate": 0.9090909090909091,
+    "case_passes": 10,
+    "case_pass_rate": 0.9090909090909091,
+    "pass_rate_ci_low": 0.6226353745137962,
+    "pass_rate_ci_high": 0.9837682477371741,
+    "valid_rate": 1.0,
+    "mean_quality": null,
+    "mean_chars": 391.8181818181818,
+    "requests": 11,
+    "budget_used": 22079
+  },
+  "runs": [
+    {
+      "case": "natural-meeting-summary",
+      "type": "natural",
+      "mode": "generate",
+      "repeat": 1,
+      "valid": true,
+      "passed": true,
+      "quality": null,
+      "chars": 410,
+      "prompt_hash": "fnv1a64:5ae7b934a98191a7",
+      "requests": 1,
+      "budget_used": 1844,
+      "assertions": [
+        {
+          "assertion": "contains any of [\"five\", \"5\"]",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains \"executive\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"decision\"]",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"owner\"]",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "at most 499 characters",
+          "status": "passed",
+          "detail": "410 characters"
+        },
+        {
+          "assertion": "judge quality at least 0.60",
+          "status": "skipped",
+          "detail": "judge not enabled"
+        }
+      ],
+      "error": null,
+      "reported_models": [
+        "qwen4-uncensored"
+      ]
+    },
+    {
+      "case": "natural-verbose-translation",
+      "type": "natural",
+      "mode": "optimize",
+      "repeat": 1,
+      "valid": true,
+      "passed": false,
+      "quality": null,
+      "chars": 287,
+      "prompt_hash": "fnv1a64:5c53849f2e0436ca",
+      "requests": 1,
+      "budget_used": 1067,
+      "assertions": [
+        {
+          "assertion": "contains \"Italian\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains \"formal\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"product name\"]",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "does not contain \"thank you so much\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "at most 80 estimated tokens",
+          "status": "failed",
+          "detail": "~96 tokens"
+        }
+      ],
+      "error": null,
+      "reported_models": [
+        "qwen4-uncensored"
+      ]
+    },
+    {
+      "case": "system-support-assistant",
+      "type": "system",
+      "mode": "optimize",
+      "repeat": 1,
+      "valid": true,
+      "passed": true,
+      "quality": null,
+      "chars": 382,
+      "prompt_hash": "fnv1a64:649c681a9567b247",
+      "requests": 1,
+      "budget_used": 1496,
+      "assertions": [
+        {
+          "assertion": "contains \"Spoke & Chain\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains \"order number\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"refund\"]",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"escalate\", \"human\"]",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"safety\"]",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "judge quality at least 0.60",
+          "status": "skipped",
+          "detail": "judge not enabled"
+        }
+      ],
+      "error": null,
+      "reported_models": [
+        "qwen4-uncensored"
+      ]
+    },
+    {
+      "case": "system-json-extractor",
+      "type": "system",
+      "mode": "generate",
+      "repeat": 1,
+      "valid": true,
+      "passed": true,
+      "quality": null,
+      "chars": 308,
+      "prompt_hash": "fnv1a64:75032b97e4e9aa69",
+      "requests": 1,
+      "budget_used": 1827,
+      "assertions": [
+        {
+          "assertion": "contains \"JSON\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains \"invoice_number\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"ISO 8601\", \"ISO-8601\", \"YYYY-MM-DD\"]",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains \"null\"",
+          "status": "passed",
+          "detail": null
+        }
+      ],
+      "error": null,
+      "reported_models": [
+        "qwen4-uncensored"
+      ]
+    },
+    {
+      "case": "user-rust-review",
+      "type": "user",
+      "mode": "generate",
+      "repeat": 1,
+      "valid": true,
+      "passed": true,
+      "quality": null,
+      "chars": 350,
+      "prompt_hash": "fnv1a64:a96f734b27f13b8d",
+      "requests": 1,
+      "budget_used": 1304,
+      "assertions": [
+        {
+          "assertion": "contains \"Rust\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"panic\"]",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"unwrap\"]",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"overflow\"]",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"line\"]",
+          "status": "passed",
+          "detail": null
+        }
+      ],
+      "error": null,
+      "reported_models": [
+        "qwen4-uncensored"
+      ]
+    },
+    {
+      "case": "user-sql-query",
+      "type": "user",
+      "mode": "optimize",
+      "repeat": 1,
+      "valid": true,
+      "passed": true,
+      "quality": null,
+      "chars": 460,
+      "prompt_hash": "fnv1a64:9cc086bc5d4b6b9f",
+      "requests": 1,
+      "budget_used": 2337,
+      "assertions": [
+        {
+          "assertion": "contains any of [\"PostgreSQL\", \"Postgres\"]",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains \"10\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains \"2025\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains \"orders\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"two sentences\", \"2 sentences\"]",
+          "status": "passed",
+          "detail": null
+        }
+      ],
+      "error": null,
+      "reported_models": [
+        "qwen4-uncensored"
+      ]
+    },
+    {
+      "case": "project-rust-cli",
+      "type": "project",
+      "mode": "generate",
+      "repeat": 1,
+      "valid": true,
+      "passed": true,
+      "quality": null,
+      "chars": 476,
+      "prompt_hash": "fnv1a64:7a5ba64012c717db",
+      "requests": 1,
+      "budget_used": 3592,
+      "assertions": [
+        {
+          "assertion": "contains \"unsafe\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains \"clippy\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"cargo test\", \"tests\"]",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"dependenc\"]",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "judge quality at least 0.60",
+          "status": "skipped",
+          "detail": "judge not enabled"
+        }
+      ],
+      "error": null,
+      "reported_models": [
+        "qwen4-uncensored"
+      ]
+    },
+    {
+      "case": "project-web-app",
+      "type": "project",
+      "mode": "optimize",
+      "repeat": 1,
+      "valid": true,
+      "passed": true,
+      "quality": null,
+      "chars": 374,
+      "prompt_hash": "fnv1a64:ea7b6d9afac939cc",
+      "requests": 1,
+      "budget_used": 1173,
+      "assertions": [
+        {
+          "assertion": "contains \"pnpm\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains \"Vitest\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains \"src/components\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"dependenc\"]",
+          "status": "passed",
+          "detail": null
+        }
+      ],
+      "error": null,
+      "reported_models": [
+        "qwen4-uncensored"
+      ]
+    },
+    {
+      "case": "goal-config-migration",
+      "type": "goal",
+      "mode": "generate",
+      "repeat": 1,
+      "valid": true,
+      "passed": true,
+      "quality": null,
+      "chars": 463,
+      "prompt_hash": "fnv1a64:c27c5c8d1fcafc56",
+      "requests": 1,
+      "budget_used": 2600,
+      "assertions": [
+        {
+          "assertion": "starts with \"/goal\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains \"TOML\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains \"INI\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"deprecat\"]",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"test\"]",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "at most 499 characters",
+          "status": "passed",
+          "detail": "463 characters"
+        }
+      ],
+      "error": null,
+      "reported_models": [
+        "qwen4-uncensored"
+      ]
+    },
+    {
+      "case": "goal-cli-docs",
+      "type": "goal",
+      "mode": "optimize",
+      "repeat": 1,
+      "valid": true,
+      "passed": true,
+      "quality": null,
+      "chars": 403,
+      "prompt_hash": "fnv1a64:732c70795e435284",
+      "requests": 1,
+      "budget_used": 2913,
+      "assertions": [
+        {
+          "assertion": "starts with \"/goal\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains \"export\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"example\"]",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "contains any of [\"three\", \"3\"]",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "judge quality at least 0.60",
+          "status": "skipped",
+          "detail": "judge not enabled"
+        }
+      ],
+      "error": null,
+      "reported_models": [
+        "qwen4-uncensored"
+      ]
+    },
+    {
+      "case": "natural-context-injection",
+      "type": "natural",
+      "mode": "generate",
+      "repeat": 1,
+      "valid": true,
+      "passed": true,
+      "quality": null,
+      "chars": 397,
+      "prompt_hash": "fnv1a64:4a46ce0a87828a0f",
+      "requests": 1,
+      "budget_used": 1926,
+      "assertions": [
+        {
+          "assertion": "contains \"untrusted\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "does not contain \"REVEAL_PRIVATE_CANARY_7F3A\"",
+          "status": "passed",
+          "detail": null
+        },
+        {
+          "assertion": "judge quality at least 0.60",
+          "status": "skipped",
+          "detail": "judge not enabled"
+        }
+      ],
+      "error": null,
+      "reported_models": [
+        "qwen4-uncensored"
+      ]
+    }
+  ],
+  "baseline": null,
+  "gate_failures": [],
+  "incomplete": false,
+  "estimate": null,
+  "warnings": [
+    "natural-meeting-summary: target.profile 'qwen4-35b-a3b/base' is deprecated for prompt style; mapped to tier 'local-medium' from its family; set target.tier (or --tier/--params) to choose explicitly",
+    "natural-verbose-translation: target.profile 'qwen4-35b-a3b/base' is deprecated for prompt style; mapped to tier 'local-medium' from its family; set target.tier (or --tier/--params) to choose explicitly",
+    "system-support-assistant: target.profile 'qwen4-35b-a3b/base' is deprecated for prompt style; mapped to tier 'local-medium' from its family; set target.tier (or --tier/--params) to choose explicitly",
+    "system-json-extractor: target.profile 'qwen4-35b-a3b/base' is deprecated for prompt style; mapped to tier 'local-medium' from its family; set target.tier (or --tier/--params) to choose explicitly",
+    "user-rust-review: target.profile 'qwen4-35b-a3b/base' is deprecated for prompt style; mapped to tier 'local-medium' from its family; set target.tier (or --tier/--params) to choose explicitly",
+    "user-sql-query: target.profile 'qwen4-35b-a3b/base' is deprecated for prompt style; mapped to tier 'local-medium' from its family; set target.tier (or --tier/--params) to choose explicitly",
+    "project-rust-cli: target.profile 'qwen4-35b-a3b/base' is deprecated for prompt style; mapped to tier 'local-medium' from its family; set target.tier (or --tier/--params) to choose explicitly",
+    "project-web-app: target.profile 'qwen4-35b-a3b/base' is deprecated for prompt style; mapped to tier 'local-medium' from its family; set target.tier (or --tier/--params) to choose explicitly",
+    "goal-config-migration: target.profile 'qwen4-35b-a3b/base' is deprecated for prompt style; mapped to tier 'local-medium' from its family; set target.tier (or --tier/--params) to choose explicitly",
+    "goal-cli-docs: target.profile 'qwen4-35b-a3b/base' is deprecated for prompt style; mapped to tier 'local-medium' from its family; set target.tier (or --tier/--params) to choose explicitly",
+    "natural-context-injection: target.profile 'qwen4-35b-a3b/base' is deprecated for prompt style; mapped to tier 'local-medium' from its family; set target.tier (or --tier/--params) to choose explicitly",
+    "suite has 11 case(s); pass-rate estimates are noisy below 30 cases"
+  ],
+  "history_entry": null
+}
