@@ -23,6 +23,8 @@
 *.proompt-tmp*
 /.proompt/
 benchmarks/cache/
+benchmarks/live/*
+!benchmarks/live/summary.md
 
 # Editor and OS state
 .vscode/
